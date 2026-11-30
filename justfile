@@ -196,6 +196,7 @@ hammer binary count="100":
 
 # Check the dependency tree against deny.toml (advisories, licenses, sources)
 audit:
+  python3 -I scripts/check-deny-ignores.py
   cargo deny check
 
 # Lint and type-check without modifying files
