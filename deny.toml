@@ -12,6 +12,13 @@ all-features = true
 # A transitive crate going unmaintained is upstream's to replace; a direct
 # dependency going unmaintained is ours to act on.
 unmaintained = "workspace"
+# One advisory by its id, while its vulnerability reaches none of our builds
+# and its fix sits in the quarantine; the reason opens with the first day,
+# UTC, the entry no longer holds (scripts/check-deny-ignores.py,
+# code-practices/dependency-updates.md in mia-docs).
+ignore = [
+  { id = "RUSTSEC-2026-0620", reason = "until 2026-12-07: the AVX-512 backend only, and no build sets curve25519_dalek_backend=\"avx512\", +avx512ifma/+avx512vl or target-cpu=native; the fix, 5.1.0, clears the 7-day quarantine on 2026-12-06" },
+]
 
 [licenses]
 # Permissive-only. A crate offering a copyleft license beside a permissive
@@ -35,7 +42,6 @@ allow = [
 # MPL-2.0 is file-scoped copyleft: obligations attach to edits of the MPL
 # files themselves, not to the project depending on them.
 exceptions = [
-  { crate = "attohttpc", allow = ["MPL-2.0"] },
   { crate = "uniffi", allow = ["MPL-2.0"] },
   { crate = "uniffi_bindgen", allow = ["MPL-2.0"] },
   { crate = "uniffi_core", allow = ["MPL-2.0"] },
