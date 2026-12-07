@@ -13,14 +13,14 @@ use super::{GraphError, GraphResult};
 /// The engine's value check: whether `value` may be written as a node of
 /// the type `shape` is the shape of. A pod-tool that writes typed values
 /// asks this before it writes its record. Refused, naming the field at
-/// fault, as [`conform`] refuses; and a type with no fields takes no value.
-/// Returns the value as it will be stored.
+/// fault, as [`conform`] refuses; and a type with no fields, a subject's, takes the empty value
+/// alone. Returns the value as it will be stored.
 pub fn check(shape: &ShapeNode, value: &Value) -> GraphResult<Value> {
-    if shape.fields.is_empty() {
+    if shape.fields.is_empty() && value.as_object().is_none_or(|o| !o.is_empty()) {
         return Err(GraphError::NonConformant {
             path: "value".into(),
             reason: format!(
-                "'{}' has no fields, so no value can be written with it",
+                "'{}' has no fields, so its value can only be {{}}",
                 shape.type_info.name
             ),
         });
@@ -121,17 +121,22 @@ fn conform_field(field: &FieldInfo, value: &Value, path: &str) -> GraphResult<Va
     conform_primitive(field.value_type.primitive, value, path)
 }
 
-fn conform_primitive(primitive: Primitive, value: &Value, path: &str) -> GraphResult<Value> {
-    let ok = match primitive {
+/// Whether `value` is a `primitive` as the graph stores it: the one grammar of writes, checks and
+/// query filters. A `null` is no value of any primitive; an optional field without one is left out.
+pub(crate) fn fits_primitive(primitive: Primitive, value: &Value) -> bool {
+    match primitive {
         Primitive::String | Primitive::Reference => value.is_string(),
         Primitive::Date => value.as_str().is_some_and(is_date),
         Primitive::Timestamp => value.as_str().is_some_and(is_timestamp),
         Primitive::Bool => value.is_boolean(),
-        Primitive::Int => value.is_i64() || value.is_u64(),
+        Primitive::Int => value.is_i64(),
         Primitive::Float => value.is_number(),
         Primitive::Decimal => value.as_f64().is_some_and(fits_decimal),
-    };
-    if ok {
+    }
+}
+
+fn conform_primitive(primitive: Primitive, value: &Value, path: &str) -> GraphResult<Value> {
+    if fits_primitive(primitive, value) {
         Ok(value.clone())
     } else {
         Err(GraphError::NonConformant {
@@ -143,11 +148,22 @@ fn conform_primitive(primitive: Primitive, value: &Value, path: &str) -> GraphRe
 
 /// `2026-11-21`.
 fn is_date(text: &str) -> bool {
-    Date::parse(text, format_description!("[year]-[month]-[day]")).is_ok()
+    parse_date(text).is_some()
 }
 
-/// `2026-11-21T10:00:00Z` (RFC 3339), or without a zone, as UTC.
+/// Down to the microsecond, the graph's finest: a finer digit is refused rather than cut.
 fn is_timestamp(text: &str) -> bool {
+    parse_timestamp(text).is_some_and(|at| at.nanosecond().is_multiple_of(1_000))
+}
+
+/// A date as the graph reads one: `2026-11-21`.
+pub(crate) fn parse_date(text: &str) -> Option<Date> {
+    Date::parse(text, format_description!("[year]-[month]-[day]")).ok()
+}
+
+/// An instant as the graph reads one: `2026-11-21T10:00:00+02:00` (RFC 3339), or without a zone,
+/// as UTC.
+pub(crate) fn parse_timestamp(text: &str) -> Option<OffsetDateTime> {
     let zoneless = [
         format_description!(
             "[year]-[month]-[day]T[hour]:[minute]:[second][optional [.[subsecond]]]"
@@ -156,10 +172,12 @@ fn is_timestamp(text: &str) -> bool {
             "[year]-[month]-[day] [hour]:[minute]:[second][optional [.[subsecond]]]"
         ),
     ];
-    OffsetDateTime::parse(text, &Rfc3339).is_ok()
-        || zoneless
+    OffsetDateTime::parse(text, &Rfc3339).ok().or_else(|| {
+        zoneless
             .iter()
-            .any(|format| PrimitiveDateTime::parse(text, format).is_ok())
+            .find_map(|format| PrimitiveDateTime::parse(text, format).ok())
+            .map(PrimitiveDateTime::assume_utc)
+    })
 }
 
 /// Within the graph's `DECIMAL(38, 10)`: at most 28 digits before the point.

@@ -72,9 +72,7 @@ impl TypeKind {
     }
 }
 
-/// How a primitive leaf is represented. Mirrors
-/// `TypeDef.primitive_representation`, normalized the way
-/// `normalized_primitive` does in the Python: absent means string.
+/// How a primitive leaf is represented: `TypeDef.primitive_representation`, absent meaning string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Primitive {
     String,
@@ -143,7 +141,7 @@ impl Cardinality {
     }
 }
 
-/// One entity type. Mirrors the Python `TypeInfo`.
+/// One entity type.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TypeInfo {
     pub type_id: TypeId,
@@ -189,8 +187,7 @@ impl TypeInfo {
     }
 }
 
-/// One field of a type. Mirrors the Python `FieldInfo`, including its
-/// `child_shape`: present when the field's value type is an entity that
+/// One field of a type. Its `child_shape` is present when the field's value type is an entity that
 /// has fields of its own, absent when the field is a leaf.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FieldInfo {
@@ -288,9 +285,7 @@ impl FieldInfo {
     }
 }
 
-/// A type together with its fields, and their fields, recursively. Mirrors
-/// the Python `ShapeNode`, which is the single thing every query is
-/// generated from.
+/// A type together with its fields, and their fields, recursively: what every query is built from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShapeNode {
     pub type_info: TypeInfo,
@@ -312,7 +307,7 @@ impl ShapeNode {
 
     /// Resolve a dotted path through nested shapes, e.g. `["address",
     /// "city"]`. Returns the field at each step, so a caller can see what
-    /// it traversed. Mirrors the Python's chained `builder["a"]["b"]`.
+    /// it traversed.
     pub fn resolve_path(&self, path: &[impl AsRef<str>]) -> Result<Vec<FieldInfo>, ShapeError> {
         if path.is_empty() {
             return Err(ShapeError::EmptyPath);
@@ -353,8 +348,7 @@ impl ShapeNode {
     }
 }
 
-/// The comparisons a filter can make. Mirrors the Python's filter
-/// operation names exactly, so the two APIs describe the same queries.
+/// The comparisons a filter can make, named in lowercase on the wire (`eq`, `gt`, `contains`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FilterOp {

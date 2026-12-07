@@ -1,12 +1,12 @@
-//! The registry the graph is typed by: mia-ontologies' tables with the application ontology on top,
-//! parsed and checked here and loaded into the graph by [`crate::db`]. The files under `ontology/`
-//! are snapshots, and regenerating them is how the crate learns a new type. Spec: the ontology-
-//! registry capability of mia-docs' `graph-query-engine`.
+//! The registry the graph is typed by: the layers its library client provides, parsed and checked
+//! here and loaded into the graph by [`crate::db`]. Spec: the ontology-registry capability of
+//! mia-docs' `graph-query-engine`.
 
 use std::collections::HashSet;
-use std::sync::{Arc, OnceLock};
 
 use serde::Deserialize;
+
+use crate::{GraphError, GraphResult};
 
 #[derive(Deserialize)]
 struct Registry {
@@ -62,6 +62,7 @@ pub struct RegistryTables {
 pub struct Ontology {
     source: String,
     tables: RegistryTables,
+    fingerprint: String,
 }
 
 impl Ontology {
@@ -69,15 +70,19 @@ impl Ontology {
     /// a field that exist, and every field must have a value type: a
     /// registry that breaks either is refused here rather than loaded into
     /// a graph with a hole in it.
-    pub fn from_registry_json(json: &str) -> Result<Self, String> {
+    pub fn from_registry_json(json: &str) -> GraphResult<Self> {
         Self::layered(&[json])
     }
 
     /// Several registries loaded as one, each on top of those before it: a
     /// later one may use, and extend, an earlier one's types, and may not
     /// define a type or field again.
+    pub fn layered(jsons: &[&str]) -> GraphResult<Self> {
+        Self::load(jsons).map_err(GraphError::InvalidRegistry)
+    }
+
     #[allow(clippy::too_many_lines)] // every check of a registry, in the order a refusal names the first fault
-    pub fn layered(jsons: &[&str]) -> Result<Self, String> {
+    fn load(jsons: &[&str]) -> Result<Self, String> {
         let mut registry = Registry {
             source: String::new(),
             types: Vec::new(),
@@ -89,7 +94,7 @@ impl Ontology {
         let mut sources = Vec::new();
         for json in jsons {
             let layer: Registry =
-                serde_json::from_str(json).map_err(|e| format!("ontology registry: {e}"))?;
+                serde_json::from_str(json).map_err(|e| format!("not a registry's JSON: {e}"))?;
             sources.push(layer.source);
             registry.types.extend(layer.types);
             registry.fields.extend(layer.fields);
@@ -157,8 +162,10 @@ impl Ontology {
             }
         }
 
+        let fingerprint = crate::storage::fingerprint(jsons.join("\u{1e}").as_bytes());
         Ok(Self {
             source: registry.source,
+            fingerprint,
             tables: RegistryTables {
                 types: registry.types,
                 fields: registry.fields,
@@ -169,34 +176,6 @@ impl Ontology {
         })
     }
 
-    /// mia-ontologies with the application ontology on top: what every
-    /// graph database here is loaded with.
-    pub fn platform() -> Arc<Self> {
-        static PLATFORM: OnceLock<Arc<Ontology>> = OnceLock::new();
-        #[allow(clippy::expect_used)] // the crate's own files, which its tests load
-        Arc::clone(PLATFORM.get_or_init(|| {
-            Arc::new(
-                Ontology::layered(&[
-                    include_str!("../ontology/mee-registry.json"),
-                    include_str!("../ontology/app-ontology.json"),
-                ])
-                .expect("the bundled ontologies load"),
-            )
-        }))
-    }
-
-    /// The mee ontology alone, from the snapshot this crate carries.
-    pub fn mee() -> Arc<Self> {
-        static MEE: OnceLock<Arc<Ontology>> = OnceLock::new();
-        #[allow(clippy::expect_used)] // the crate's own file, which its tests load
-        Arc::clone(MEE.get_or_init(|| {
-            Arc::new(
-                Ontology::from_registry_json(include_str!("../ontology/mee-registry.json"))
-                    .expect("the bundled ontology snapshot loads"),
-            )
-        }))
-    }
-
     /// The registry's tables, for loading into a graph database.
     pub fn tables(&self) -> &RegistryTables {
         &self.tables
@@ -205,5 +184,10 @@ impl Ontology {
     /// Where this registry came from, as recorded in it.
     pub fn source(&self) -> &str {
         &self.source
+    }
+
+    /// The same layers give the same text: what a graph kept on disk tells its registry by.
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
     }
 }

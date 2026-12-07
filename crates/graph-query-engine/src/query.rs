@@ -7,7 +7,7 @@ use super::shape::{
     Cardinality, FilterCondition, FilterOp, Primitive, ShapeError, ShapeNode, TypeId,
 };
 
-/// The default row limit, matching the Python builder's own default.
+/// The row limit of a query that names none.
 pub const DEFAULT_LIMIT: usize = 50;
 
 /// A query over one entity type. Immutable: every method returns a new
@@ -94,16 +94,16 @@ impl EntityQuery {
         self.filter(&[member_key], FilterOp::Eq, value)
     }
 
+    /// At most `limit` nodes; 0 finds none.
     #[must_use]
     pub fn limit(mut self, limit: usize) -> Self {
-        self.limit = limit.max(1);
+        self.limit = limit;
         self
     }
 
-    /// Whether an entity document satisfies every filter. This is the
-    /// definition of what a filter *means*, kept with the query rather
-    /// than inside any one store, so two implementations cannot disagree
-    /// about it.
+    /// Whether an entity document satisfies every filter, comparing each value as its field's
+    /// type the way the graph's filter does: a timestamp as an instant, whatever its offset. A
+    /// value that is not of the field's type matches nothing.
     pub fn matches(&self, document: &Value) -> bool {
         self.filters
             .iter()
@@ -116,21 +116,13 @@ fn check_value_type(
     primitive: Primitive,
     value: &Value,
 ) -> Result<(), ShapeError> {
-    let ok = match primitive {
-        Primitive::String | Primitive::Date | Primitive::Timestamp | Primitive::Reference => {
-            value.is_string()
-        }
-        Primitive::Bool => value.is_boolean(),
-        Primitive::Int => value.is_i64() || value.is_u64(),
-        Primitive::Float | Primitive::Decimal => value.is_number(),
-    };
-    if ok {
+    if crate::conform::fits_primitive(primitive, value) {
         Ok(())
     } else {
         Err(ShapeError::WrongValueType {
             member_key: member_key.to_owned(),
             expected: primitive,
-            got: json_type_name(value).to_owned(),
+            got: format!("{} {value}", json_type_name(value)),
         })
     }
 }
@@ -175,34 +167,71 @@ fn collect_at_path(condition: &FilterCondition, document: &Value) -> Vec<Value> 
 }
 
 fn filter_matches(condition: &FilterCondition, document: &Value) -> bool {
-    let found = collect_at_path(condition, document);
-    found
+    let leaf = condition.leaf();
+    let primitive = if leaf.is_reference() {
+        Primitive::Reference
+    } else {
+        leaf.value_type.primitive
+    };
+    let Some(target) = Typed::of(primitive, &condition.value) else {
+        return false;
+    };
+    collect_at_path(condition, document)
         .iter()
-        .any(|candidate| compare(candidate, condition.op, &condition.value))
+        .filter_map(|candidate| Typed::of(primitive, candidate))
+        .any(|candidate| compare(&candidate, condition.op, &target))
 }
 
-fn compare(candidate: &Value, op: FilterOp, target: &Value) -> bool {
+fn compare(candidate: &Typed, op: FilterOp, target: &Typed) -> bool {
+    let Some(order) = candidate.ordering(target) else {
+        return false;
+    };
     match op {
-        FilterOp::Eq | FilterOp::Contains => candidate == target,
-        FilterOp::Gt | FilterOp::Gte | FilterOp::Lt | FilterOp::Lte => {
-            match ordering(candidate, target) {
-                Some(std::cmp::Ordering::Less) => matches!(op, FilterOp::Lt | FilterOp::Lte),
-                Some(std::cmp::Ordering::Equal) => matches!(op, FilterOp::Gte | FilterOp::Lte),
-                Some(std::cmp::Ordering::Greater) => matches!(op, FilterOp::Gt | FilterOp::Gte),
-                None => false,
-            }
-        }
+        FilterOp::Eq | FilterOp::Contains => order.is_eq(),
+        FilterOp::Gt => order.is_gt(),
+        FilterOp::Gte => order.is_ge(),
+        FilterOp::Lt => order.is_lt(),
+        FilterOp::Lte => order.is_le(),
     }
 }
 
-/// Ordered comparison for the primitives that have one. Dates and
-/// timestamps are compared as strings, which is correct for the ISO-8601
-/// forms the ontology uses and wrong for anything else — so anything else
-/// is not an ordered primitive.
-fn ordering(left: &Value, right: &Value) -> Option<std::cmp::Ordering> {
-    match (left, right) {
-        (Value::Number(a), Value::Number(b)) => a.as_f64()?.partial_cmp(&b.as_f64()?),
-        (Value::String(a), Value::String(b)) => Some(a.as_str().cmp(b.as_str())),
-        _ => None,
+/// A value read as its field's primitive, the way the graph's filter reads it: a value that is not
+/// one matches nothing, and nothing converts.
+enum Typed {
+    Text(String),
+    Bool(bool),
+    Int(i64),
+    Number(f64),
+    Date(time::Date),
+    Instant(time::OffsetDateTime),
+}
+
+impl Typed {
+    fn of(primitive: Primitive, value: &Value) -> Option<Self> {
+        if !crate::conform::fits_primitive(primitive, value) {
+            return None;
+        }
+        Some(match primitive {
+            Primitive::String | Primitive::Reference => Self::Text(value.as_str()?.to_owned()),
+            Primitive::Bool => Self::Bool(value.as_bool()?),
+            Primitive::Int => Self::Int(value.as_i64()?),
+            Primitive::Float | Primitive::Decimal => Self::Number(value.as_f64()?),
+            Primitive::Date => Self::Date(crate::conform::parse_date(value.as_str()?)?),
+            Primitive::Timestamp => {
+                Self::Instant(crate::conform::parse_timestamp(value.as_str()?)?)
+            }
+        })
+    }
+
+    fn ordering(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        match (self, other) {
+            (Self::Text(a), Self::Text(b)) => Some(a.cmp(b)),
+            (Self::Bool(a), Self::Bool(b)) => Some(a.cmp(b)),
+            (Self::Int(a), Self::Int(b)) => Some(a.cmp(b)),
+            (Self::Number(a), Self::Number(b)) => a.partial_cmp(b),
+            (Self::Date(a), Self::Date(b)) => Some(a.cmp(b)),
+            (Self::Instant(a), Self::Instant(b)) => Some(a.cmp(b)),
+            _ => None,
+        }
     }
 }

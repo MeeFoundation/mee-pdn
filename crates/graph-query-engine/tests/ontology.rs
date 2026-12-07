@@ -1,18 +1,17 @@
-//! The ontology registry: the types the graph is typed by, and the check of
-//! a value against its type (the mia-docs change `graph-query-engine`,
-//! capability `ontology-registry`).
+//! The ontology registry: the types the graph is typed by, and the check of a value against its
+//! type (mia-docs, `graph-query-engine/ontology-registry`).
 
-use graph_query_engine::db::GraphDb;
-use graph_query_engine::{check, Ontology, TypeId};
+mod common;
+
+use common::{mee, platform, APP_ONTOLOGY};
+use graph_query_engine::{check, Graph, GraphError, Ontology, TypeId};
 use serde_json::json;
 
-const APP_ONTOLOGY: &str = include_str!("../ontology/app-ontology.json");
-
-fn db() -> GraphDb {
-    GraphDb::in_memory(&Ontology::platform()).expect("the graph opens")
+fn db() -> common::Opened {
+    common::open()
 }
 
-fn refusal(db: &GraphDb, type_id: &str, value: serde_json::Value) -> String {
+fn refusal(db: &Graph, type_id: &str, value: serde_json::Value) -> String {
     check(
         &db.shape(&TypeId::new(type_id))
             .expect("the type has a shape"),
@@ -25,7 +24,7 @@ fn refusal(db: &GraphDb, type_id: &str, value: serde_json::Value) -> String {
 /// The application ontology loads on top of mia-ontologies, whose types stay beside it.
 #[test]
 fn the_application_ontology_loads_on_top_of_mia_ontologies() {
-    let platform = Ontology::platform();
+    let platform = platform();
     let types: Vec<&str> = platform
         .tables()
         .types
@@ -48,7 +47,7 @@ fn the_application_ontology_loads_on_top_of_mia_ontologies() {
         "mia-ontologies' types beside them"
     );
     assert!(
-        Ontology::mee()
+        mee()
             .tables()
             .types
             .iter()
@@ -63,7 +62,10 @@ fn a_registry_that_defines_a_type_twice_is_refused() {
     let refused = Ontology::layered(&[APP_ONTOLOGY, APP_ONTOLOGY])
         .err()
         .expect("refused whole");
-    assert!(refused.contains("defined twice"), "{refused}");
+    assert!(
+        matches!(&refused, GraphError::InvalidRegistry(reason) if reason.contains("defined twice")),
+        "{refused}"
+    );
 }
 
 /// A message's generalizations are the message and text, nearest first.
@@ -110,8 +112,10 @@ fn a_value_is_refused_for_a_missing_field_a_wrong_cardinality_or_a_wrong_primiti
         primitive.contains("value.content") && primitive.contains("string"),
         "{primitive}"
     );
-    let no_fields = refusal(&db, "mee:Subject:v1", json!({}));
+    let no_fields = refusal(&db, "mee:Subject:v1", json!({ "name": "Ginger" }));
     assert!(no_fields.contains("no fields"), "{no_fields}");
+    let subject = db.shape(&TypeId::new("mee:Subject:v1")).unwrap();
+    assert_eq!(check(&subject, &json!({})).unwrap(), json!({}));
     // Nothing is coerced: a value that fits comes back as it went in.
     let fits = json!({ "content": "vet on Friday" });
     assert_eq!(
@@ -182,9 +186,11 @@ fn broken(change: impl FnOnce(&mut serde_json::Value)) -> String {
     let mut registry: serde_json::Value =
         serde_json::from_str(APP_ONTOLOGY).expect("the application ontology is JSON");
     change(&mut registry);
-    Ontology::layered(&[&registry.to_string()])
-        .err()
-        .expect("refused whole")
+    match Ontology::layered(&[&registry.to_string()]) {
+        Err(GraphError::InvalidRegistry(reason)) => reason,
+        Err(other) => unreachable!("refused as a registry that does not load, not {other}"),
+        Ok(_) => unreachable!("refused whole"),
+    }
 }
 
 /// A registry whose relation names an unknown type or field, or whose field has no value type, is refused whole.
