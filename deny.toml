@@ -17,7 +17,8 @@ unmaintained = "workspace"
 # UTC, the entry no longer holds (scripts/check-deny-ignores.py,
 # code-practices/dependency-updates.md in mia-docs).
 ignore = [
-  { id = "RUSTSEC-2026-0620", reason = "until 2026-12-07: the AVX-512 backend only, and no build sets curve25519_dalek_backend=\"avx512\", +avx512ifma/+avx512vl or target-cpu=native; the fix, 5.1.0, clears the 7-day quarantine on 2026-12-06" },
+  { id = "RUSTSEC-2026-0649", reason = "until 2026-12-15: only code that deserializes a RawValue, and nothing in the tree does outside axum's own tests; the fix, 1.0.157, clears the 7-day quarantine on 2026-12-14" },
+  { id = "RUSTSEC-2026-0650", reason = "until 2026-12-15: only with serde_json's raw_value feature, which axum turns on in the stand and the phone's observation build alone, where request bodies decode into PodInvite, LinkingPayload and Act and only the app's own device samples parse into a Value; the fix, 1.0.157, clears the 7-day quarantine on 2026-12-14" },
 ]
 
 [licenses]
