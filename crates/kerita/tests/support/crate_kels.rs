@@ -1,0 +1,971 @@
+//! The KELs the crate writes for keripy to fold: an identity on P-256 keys — establishment only,
+//! weights that change between a rotation's current and next keys, a dual-indexed partial
+//! rotation, a digest seal in every establishment event, a change of witnesses with the cut
+//! witness's receipt as a couple — with the steps keripy must hold back; a delegation an
+//! establishment-only delegator approves with rotations; then one KEL for each rule of the key
+//! state that refuses an event, the refused event beside one keripy accepts. Seeds are fixed and
+//! ECDSA signing is deterministic (RFC 6979), so the bytes are the same on every run.
+// Each test binary uses part of this module.
+#![allow(dead_code)]
+
+use ed25519_dalek::Signer as _;
+use kerita::event::{Draft, Event, Ilk, Seal};
+use kerita::message::{Message, SourceSeal};
+use kerita::primitive::{IndexedSignature, Primitive, Refusal};
+use kerita::threshold::{Threshold, Weight};
+use kerita_cesr::count;
+
+pub struct Case {
+    pub name: &'static str,
+    /// Where and why the case departs from keripy on purpose, as its vector says.
+    pub why: Option<&'static str>,
+    pub steps: Vec<Step>,
+}
+
+pub enum Step {
+    Built(Box<Message>),
+    /// The text of a message whose event keripy refuses as it reads it, which the crate does not
+    /// build.
+    Forged(String),
+}
+
+impl Step {
+    pub fn text(&self) -> Result<String, Refusal> {
+        match self {
+            Self::Built(message) => message.to_text(),
+            Self::Forged(text) => Ok(text.clone()),
+        }
+    }
+
+    pub fn message(self) -> Option<Message> {
+        match self {
+            Self::Built(message) => Some(*message),
+            Self::Forged(_) => None,
+        }
+    }
+}
+
+fn built(messages: Vec<Message>) -> Vec<Step> {
+    messages
+        .into_iter()
+        .map(|m| Step::Built(Box::new(m)))
+        .collect()
+}
+
+struct Key(p256::ecdsa::SigningKey);
+
+impl Key {
+    fn new(name: &str) -> Result<Self, Refusal> {
+        let seed = blake3::hash(name.as_bytes());
+        p256::ecdsa::SigningKey::from_slice(seed.as_bytes())
+            .map(Self)
+            .map_err(|e| Refusal::Malformed(e.to_string()))
+    }
+
+    fn public(&self) -> Result<Primitive, Refusal> {
+        self.coded("1AAJ")
+    }
+
+    /// The key under `code`: `1AAJ` transferable, `1AAI` not.
+    fn coded(&self, code: &str) -> Result<Primitive, Refusal> {
+        Primitive::new(code, self.0.verifying_key().to_sec1_point(true).as_bytes())
+    }
+
+    fn digest(&self) -> Result<Primitive, Refusal> {
+        Primitive::new(
+            "E",
+            blake3::hash(self.public()?.to_text().as_bytes()).as_bytes(),
+        )
+    }
+}
+
+struct Witness(ed25519_dalek::SigningKey);
+
+impl Witness {
+    fn new(name: &str) -> Self {
+        Self(ed25519_dalek::SigningKey::from_bytes(
+            blake3::hash(name.as_bytes()).as_bytes(),
+        ))
+    }
+
+    fn prefix(&self) -> Result<Primitive, Refusal> {
+        Primitive::new("B", self.0.verifying_key().as_bytes())
+    }
+
+    fn receipt(&self, event: &Event, index: u32) -> Result<IndexedSignature, Refusal> {
+        let signature = self.0.sign(event.text().as_bytes());
+        IndexedSignature::new(&self.prefix()?, index, Some(index), &signature.to_bytes())
+    }
+
+    /// The receipt as a couple: the witness's prefix and its signature, indexed into no list.
+    fn couple(&self, event: &Event) -> Result<(Primitive, Primitive), Refusal> {
+        let signature = self.0.sign(event.text().as_bytes());
+        Ok((self.prefix()?, Primitive::new("0B", &signature.to_bytes())?))
+    }
+}
+
+fn keys(name: &str, count: usize) -> Result<Vec<Key>, Refusal> {
+    (0..count)
+        .map(|n| Key::new(&format!("{name}-{n}")))
+        .collect()
+}
+
+fn weights(fractions: &[(u64, u64)]) -> Result<Threshold, Refusal> {
+    let clause = fractions
+        .iter()
+        .map(|&(n, d)| Weight::new(n, d))
+        .collect::<Result<_, _>>()?;
+    Threshold::weighted(vec![clause])
+}
+
+fn signed(event: &Event, signers: &[(&Key, u32, Option<u32>)]) -> Result<Message, Refusal> {
+    signers.iter().try_fold(
+        Message::new(event.clone()),
+        |message, (key, index, ondex)| {
+            let signature: p256::ecdsa::Signature = key.0.sign(event.text().as_bytes());
+            let public = key.public()?;
+            let indexed = IndexedSignature::new(&public, *index, *ondex, &signature.to_bytes())?;
+            message.signed(&public, indexed)
+        },
+    )
+}
+
+fn device(name: &str, delegator: &Primitive) -> Result<(Event, Key), Refusal> {
+    let [first, next]: [Key; 2] = keys(name, 2)?
+        .try_into()
+        .map_err(|_| Refusal::Malformed("two keys".to_owned()))?;
+    let dip = Event::build(
+        Ilk::DelegatedInception,
+        Draft {
+            key_threshold: Some(Threshold::Count(1)),
+            keys: vec![first.public()?],
+            next_threshold: Some(Threshold::Count(1)),
+            next_digests: vec![next.digest()?],
+            delegator: Some(delegator.clone()),
+            ..Draft::default()
+        },
+    )?;
+    Ok((dip, first))
+}
+
+fn seal(event: &Event) -> Seal {
+    Seal::Event {
+        prefix: event.prefix().clone(),
+        sn: event.sn(),
+        said: event.said().clone(),
+    }
+}
+
+fn source(event: &Event) -> SourceSeal {
+    SourceSeal {
+        sn: event.sn(),
+        said: event.said().clone(),
+    }
+}
+
+/// Key `n` of a list the case builds with enough keys.
+fn at(keys: &[Key], n: usize) -> Result<&Key, Refusal> {
+    keys.get(n)
+        .ok_or_else(|| Refusal::Malformed(format!("no key {n}")))
+}
+
+/// A digest seal of some data, as each establishment event of the identity anchors one.
+fn anchored(n: u8) -> Result<Seal, Refusal> {
+    let data = format!("anchored data {n}");
+    Ok(Seal::Digest(Primitive::new(
+        "E",
+        blake3::hash(data.as_bytes()).as_bytes(),
+    )?))
+}
+
+/// `message` with the indexed receipts of `witnesses`, each at its place in the list the event
+/// falls under.
+fn receipted(message: Message, witnesses: &[(&Witness, u32)]) -> Result<Message, Refusal> {
+    witnesses.iter().try_fold(message, |m, (w, index)| {
+        let receipt = w.receipt(m.event(), *index)?;
+        Ok(m.witnessed(receipt))
+    })
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "one KEL, step by step, reads best whole"
+)]
+fn identity() -> Result<Case, Refusal> {
+    let phone = keys("phone", 5)?;
+    let laptop = keys("laptop", 3)?;
+    let paper = Key::new("paper")?;
+    let [w0, w1, w2, w3] = ["witness-0", "witness-1", "witness-2", "witness-3"].map(Witness::new);
+    let listed = vec![w0.prefix()?, w1.prefix()?, w2.prefix()?];
+
+    let icp = Event::build(
+        Ilk::Inception,
+        Draft {
+            key_threshold: Some(weights(&[(1, 1)])?),
+            keys: vec![at(&phone, 0)?.public()?],
+            next_threshold: Some(weights(&[(1, 1), (1, 1)])?),
+            next_digests: vec![at(&phone, 1)?.digest()?, paper.digest()?],
+            witness_threshold: 2,
+            witnesses: listed,
+            traits: vec!["EO".to_owned()],
+            seals: vec![anchored(0)?],
+            ..Draft::default()
+        },
+    )?;
+    let identity = icp.prefix().clone();
+    let rotation = |sn: u128, prior: &Event, draft: Draft| {
+        Event::build(
+            Ilk::Rotation,
+            Draft {
+                prefix: Some(identity.clone()),
+                sn,
+                prior: Some(prior.said().clone()),
+                witness_threshold: 2,
+                ..draft
+            },
+        )
+    };
+    // The phone, committed at weight 1, signs alone, and commits to weights of 1/2.
+    let rot1 = rotation(
+        1,
+        &icp,
+        Draft {
+            key_threshold: Some(weights(&[(1, 1)])?),
+            keys: vec![at(&phone, 1)?.public()?],
+            next_threshold: Some(weights(&[(1, 2), (1, 2), (1, 1)])?),
+            next_digests: vec![
+                at(&phone, 2)?.digest()?,
+                at(&laptop, 0)?.digest()?,
+                paper.digest()?,
+            ],
+            seals: vec![anchored(1)?],
+            ..Draft::default()
+        },
+    )?;
+    let rot2 = rotation(
+        2,
+        &rot1,
+        Draft {
+            key_threshold: Some(weights(&[(1, 2), (1, 2)])?),
+            keys: vec![at(&laptop, 0)?.public()?, at(&phone, 2)?.public()?],
+            next_threshold: Some(weights(&[(1, 2), (1, 2), (1, 1)])?),
+            next_digests: vec![
+                at(&laptop, 1)?.digest()?,
+                at(&phone, 3)?.digest()?,
+                paper.digest()?,
+            ],
+            seals: vec![anchored(2)?],
+            ..Draft::default()
+        },
+    )?;
+    // Witness 0 is cut and witness 3 added: the list rotation 3 sets is witnesses 1, 2 and 3.
+    let rot3 = rotation(
+        3,
+        &rot2,
+        Draft {
+            key_threshold: Some(weights(&[(1, 2), (1, 2)])?),
+            keys: vec![at(&laptop, 1)?.public()?, at(&phone, 3)?.public()?],
+            next_threshold: Some(weights(&[(1, 2), (1, 2), (1, 1)])?),
+            next_digests: vec![
+                at(&laptop, 2)?.digest()?,
+                at(&phone, 4)?.digest()?,
+                paper.digest()?,
+            ],
+            cuts: vec![w0.prefix()?],
+            adds: vec![w3.prefix()?],
+            seals: vec![anchored(3)?],
+            ..Draft::default()
+        },
+    )?;
+
+    let old = [(&w0, 0), (&w1, 1)];
+    // Laptop and phone sign at prior-next slots 1 and 0, current 0 and 1.
+    let laptop_and_phone = [(at(&laptop, 0)?, 0, Some(1)), (at(&phone, 2)?, 1, Some(0))];
+    let rot3_signers = [(at(&laptop, 1)?, 0, Some(0)), (at(&phone, 3)?, 1, Some(1))];
+    let (cut, cut_signature) = w0.couple(&rot3)?;
+    Ok(Case {
+        name: "identity",
+        why: None,
+        steps: built(vec![
+            receipted(signed(&icp, &[(at(&phone, 0)?, 0, Some(0))])?, &old)?,
+            receipted(signed(&rot1, &[(at(&phone, 1)?, 0, Some(0))])?, &old)?,
+            // One signer short: the laptop alone exposes 1/2 of the prior next threshold.
+            receipted(signed(&rot2, &laptop_and_phone[..1])?, &old)?,
+            receipted(signed(&rot2, &laptop_and_phone)?, &old)?,
+            // The receipt of the witness rotation 3 cuts counts for nothing.
+            signed(&rot3, &rot3_signers)?.receipted(cut.clone(), cut_signature.clone()),
+            receipted(signed(&rot3, &rot3_signers)?, &[(&w1, 0), (&w3, 2)])?
+                .receipted(cut, cut_signature),
+        ]),
+    })
+}
+
+/// An establishment-only delegator whose rotations 1 and 2 each approve the inception of an AID
+/// it delegates by a key event seal, each delegate naming its approval by a seal source couple.
+fn delegation() -> Result<Case, Refusal> {
+    let keys = keys("erin", 4)?;
+    let icp = incepted(at(&keys, 0)?, at(&keys, 1)?, |d| Draft {
+        traits: vec!["EO".to_owned()],
+        ..d
+    })?;
+    let (first, first_key) = device("delegate-0", icp.prefix())?;
+    let (second, second_key) = device("delegate-1", icp.prefix())?;
+    let rot1 = rotated(Ilk::Rotation, &icp, at(&keys, 1)?, at(&keys, 2)?, |d| {
+        Draft {
+            seals: vec![seal(&first)],
+            ..d
+        }
+    })?;
+    let rot2 = rotated(Ilk::Rotation, &rot1, at(&keys, 2)?, at(&keys, 3)?, |d| {
+        Draft {
+            seals: vec![seal(&second)],
+            ..d
+        }
+    })?;
+    Ok(Case {
+        name: "delegation",
+        why: None,
+        steps: built(vec![
+            signed(&icp, &[(at(&keys, 0)?, 0, Some(0))])?,
+            signed(&rot1, &[(at(&keys, 1)?, 0, Some(0))])?,
+            signed(&first, &[(&first_key, 0, Some(0))])?.sourced(source(&rot1)),
+            signed(&rot2, &[(at(&keys, 2)?, 0, Some(0))])?,
+            signed(&second, &[(&second_key, 0, Some(0))])?.sourced(source(&rot2)),
+        ]),
+    })
+}
+
+/// A delegated inception without a seal source couple, given once the rotation approving it is
+/// accepted: the crate finds the approval among its delegator's events and accepts it, keripy
+/// holds it back until its escrow pass.
+fn unsourced_delegation() -> Result<Case, Refusal> {
+    let keys = keys("unsourced", 3)?;
+    let icp = incepted(at(&keys, 0)?, at(&keys, 1)?, |d| Draft {
+        traits: vec!["EO".to_owned()],
+        ..d
+    })?;
+    let (dip, dip_key) = device("unsourced-delegate", icp.prefix())?;
+    let rot1 = rotated(Ilk::Rotation, &icp, at(&keys, 1)?, at(&keys, 2)?, |d| {
+        Draft {
+            seals: vec![seal(&dip)],
+            ..d
+        }
+    })?;
+    Ok(Case {
+        name: "unsourced-delegation",
+        why: Some(
+            "step 2: unsourced delegation: the crate accepts a delegated event without a seal \
+             source couple once an accepted event of its delegator approves it, as the KERI \
+             specification makes the seal in the delegator's KEL the approval and a source \
+             couple a reference to it; keripy holds the event back until its escrow pass",
+        ),
+        steps: built(vec![
+            signed(&icp, &[(at(&keys, 0)?, 0, Some(0))])?,
+            signed(&rot1, &[(at(&keys, 1)?, 0, Some(0))])?,
+            signed(&dip, &[(&dip_key, 0, Some(0))])?,
+        ]),
+    })
+}
+
+/// An inception of `key` alone, committing to `next`, with what `change` sets on top.
+fn incepted(key: &Key, next: &Key, change: impl FnOnce(Draft) -> Draft) -> Result<Event, Refusal> {
+    Event::build(
+        Ilk::Inception,
+        change(Draft {
+            key_threshold: Some(Threshold::Count(1)),
+            keys: vec![key.public()?],
+            next_threshold: Some(Threshold::Count(1)),
+            next_digests: vec![next.digest()?],
+            ..Draft::default()
+        }),
+    )
+}
+
+/// A rotation of `prior`'s AID to `key`, committing to `next`, with what `change` sets on top.
+fn rotated(
+    ilk: Ilk,
+    prior: &Event,
+    key: &Key,
+    next: &Key,
+    change: impl FnOnce(Draft) -> Draft,
+) -> Result<Event, Refusal> {
+    Event::build(
+        ilk,
+        change(Draft {
+            prefix: Some(prior.prefix().clone()),
+            sn: prior.sn() + 1,
+            prior: Some(prior.said().clone()),
+            key_threshold: Some(Threshold::Count(1)),
+            keys: vec![key.public()?],
+            next_threshold: Some(Threshold::Count(1)),
+            next_digests: vec![next.digest()?],
+            ..Draft::default()
+        }),
+    )
+}
+
+/// `text` with `from`, found at `at`, replaced by `to`.
+fn spliced(text: &str, at: usize, from: &str, to: &str) -> String {
+    let (head, tail) = text.split_at_checked(at).unwrap_or((text, ""));
+    format!("{head}{to}{}", tail.strip_prefix(from).unwrap_or(tail))
+}
+
+/// A message whose event keripy refuses as it reads it: `twin`, which the crate builds, with
+/// `edit` applied to its body, its count code and SAID taken again, signed by `signers`.
+fn forged(
+    twin: &Event,
+    edit: impl FnOnce(&str) -> String,
+    signers: &[(&Key, u32, Option<u32>)],
+) -> Result<Step, Refusal> {
+    let (_, header) = count::read(twin.text())?;
+    let body = edit(twin.text().get(header..).unwrap_or_default());
+    let text = format!("{}{body}", count::write("-F", body.len() / 4));
+    let said = twin.said().to_text();
+    let at = text
+        .find(said)
+        .ok_or_else(|| Refusal::Malformed("a twin's SAID edited away".to_owned()))?;
+    let dummied = spliced(&text, at, said, &"#".repeat(said.len()));
+    let digest = Primitive::new("E", blake3::hash(dummied.as_bytes()).as_bytes())?;
+    let text = spliced(&text, at, said, digest.to_text());
+    let message = signers.iter().try_fold(
+        Message::new(twin.clone()),
+        |message, (key, index, ondex)| {
+            let signature: p256::ecdsa::Signature = key.0.sign(text.as_bytes());
+            let indexed =
+                IndexedSignature::new(&key.public()?, *index, *ondex, &signature.to_bytes())?;
+            Ok::<_, Refusal>(message.with_signature(indexed))
+        },
+    )?;
+    let attached = message.to_text()?;
+    Ok(Step::Forged(format!(
+        "{text}{}",
+        attached.get(twin.text().len()..).unwrap_or_default()
+    )))
+}
+
+/// A basic prefix is its inception's one key: another key under it is refused, and the key's own
+/// inception accepted.
+fn basic_prefix() -> Result<Case, Refusal> {
+    let keys = keys("basic", 4)?;
+    let prefix = at(&keys, 0)?.public()?;
+    let other = at(&keys, 2)?.public()?;
+    let twin = incepted(at(&keys, 2)?, at(&keys, 3)?, |d| Draft {
+        prefix: Some(other.clone()),
+        ..d
+    })?;
+    let own = incepted(at(&keys, 0)?, at(&keys, 1)?, |d| Draft {
+        prefix: Some(prefix.clone()),
+        ..d
+    })?;
+    Ok(Case {
+        name: "basic-prefix",
+        why: None,
+        steps: vec![
+            forged(
+                &twin,
+                |body| body.replacen(other.to_text(), prefix.to_text(), 1),
+                &[(at(&keys, 2)?, 0, Some(0))],
+            )?,
+            Step::Built(Box::new(signed(&own, &[(at(&keys, 0)?, 0, Some(0))])?)),
+        ],
+    })
+}
+
+/// A non-transferable AID commits to no next key: one that does is refused, one that does not is
+/// accepted, and a rotation of it is refused.
+fn non_transferable() -> Result<Case, Refusal> {
+    let keys = keys("non-transferable", 3)?;
+    let owner = at(&keys, 0)?;
+    let prefix = owner.coded("1AAI")?;
+    let transferable = owner.public()?;
+    let committing = incepted(owner, at(&keys, 1)?, |d| Draft {
+        prefix: Some(transferable.clone()),
+        ..d
+    })?;
+    let icp = incepted(owner, at(&keys, 1)?, |d| Draft {
+        prefix: Some(prefix.clone()),
+        keys: vec![prefix.clone()],
+        next_threshold: Some(Threshold::Count(0)),
+        next_digests: vec![],
+        ..d
+    })?;
+    let thief = Key::new("thief")?;
+    let rot = rotated(Ilk::Rotation, &icp, &thief, at(&keys, 2)?, |d| Draft {
+        prefix: Some(transferable.clone()),
+        ..d
+    })?;
+    Ok(Case {
+        name: "non-transferable",
+        why: None,
+        steps: vec![
+            forged(
+                &committing,
+                |body| body.replace(transferable.to_text(), prefix.to_text()),
+                &[(owner, 0, None)],
+            )?,
+            Step::Built(Box::new(signed(&icp, &[(owner, 0, None)])?)),
+            forged(
+                &rot,
+                |body| body.replacen(transferable.to_text(), prefix.to_text(), 1),
+                &[(&thief, 0, None)],
+            )?,
+        ],
+    })
+}
+
+/// A rotation names the latest event's SAID as its prior: one naming another is refused, the one
+/// naming it accepted.
+fn prior_digest() -> Result<Case, Refusal> {
+    let keys = keys("prior", 3)?;
+    let icp = incepted(at(&keys, 0)?, at(&keys, 1)?, |d| d)?;
+    let other = at(&keys, 2)?.digest()?;
+    let elsewhere = rotated(Ilk::Rotation, &icp, at(&keys, 1)?, at(&keys, 2)?, |d| {
+        Draft {
+            prior: Some(other),
+            ..d
+        }
+    })?;
+    let rot = rotated(Ilk::Rotation, &icp, at(&keys, 1)?, at(&keys, 2)?, |d| d)?;
+    Ok(Case {
+        name: "prior-digest",
+        why: None,
+        steps: built(vec![
+            signed(&icp, &[(at(&keys, 0)?, 0, Some(0))])?,
+            signed(&elsewhere, &[(at(&keys, 1)?, 0, Some(0))])?,
+            signed(&rot, &[(at(&keys, 1)?, 0, Some(0))])?,
+        ]),
+    })
+}
+
+/// A witness list holds no witness twice, a rotation cuts listed witnesses and adds unlisted
+/// ones, and the threshold fits the list: each broken is refused, the event keeping them
+/// accepted.
+fn witness_lists() -> Result<Case, Refusal> {
+    let keys = keys("witness-lists", 3)?;
+    let one = Witness::new("w-one");
+    let (first, second) = (one.prefix()?, Witness::new("w-two").prefix()?);
+    let listed = |witnesses: Vec<Primitive>| {
+        move |d: Draft| Draft {
+            witness_threshold: 1,
+            witnesses,
+            ..d
+        }
+    };
+    let twice = incepted(
+        at(&keys, 0)?,
+        at(&keys, 1)?,
+        listed(vec![first.clone(), first.clone()]),
+    )?;
+    let icp = incepted(at(&keys, 0)?, at(&keys, 1)?, listed(vec![first.clone()]))?;
+    let next = |change: Draft| {
+        rotated(Ilk::Rotation, &icp, at(&keys, 1)?, at(&keys, 2)?, |d| {
+            Draft {
+                witness_threshold: change.witness_threshold,
+                cuts: change.cuts,
+                adds: change.adds,
+                ..d
+            }
+        })
+    };
+    let cut_unlisted = next(Draft {
+        witness_threshold: 1,
+        cuts: vec![second],
+        ..Draft::default()
+    })?;
+    let add_listed = next(Draft {
+        witness_threshold: 1,
+        adds: vec![first],
+        ..Draft::default()
+    })?;
+    let above = next(Draft {
+        witness_threshold: 2,
+        ..Draft::default()
+    })?;
+    let rot = next(Draft {
+        witness_threshold: 1,
+        ..Draft::default()
+    })?;
+    let rotation = |event: &Event| -> Result<Message, Refusal> {
+        Ok(signed(event, &[(at(&keys, 1)?, 0, Some(0))])?.witnessed(one.receipt(event, 0)?))
+    };
+    Ok(Case {
+        name: "witness-lists",
+        why: None,
+        steps: built(vec![
+            signed(&twice, &[(at(&keys, 0)?, 0, Some(0))])?.witnessed(one.receipt(&twice, 0)?),
+            signed(&icp, &[(at(&keys, 0)?, 0, Some(0))])?.witnessed(one.receipt(&icp, 0)?),
+            rotation(&cut_unlisted)?,
+            rotation(&add_listed)?,
+            rotation(&above)?,
+            rotation(&rot)?,
+        ]),
+    })
+}
+
+/// A count threshold weighs no more keys than the event lists: one over 2 keys asking for 3 is
+/// refused, one asking for 2 accepted.
+fn threshold_over_keys() -> Result<Case, Refusal> {
+    let keys = keys("threshold-over", 4)?;
+    let listed = vec![at(&keys, 0)?.public()?, at(&keys, 1)?.public()?];
+    let two = |n: u128| {
+        incepted(at(&keys, 0)?, at(&keys, 2)?, |d| Draft {
+            key_threshold: Some(Threshold::Count(n)),
+            keys: listed.clone(),
+            ..d
+        })
+    };
+    let over = two(3)?;
+    let icp = two(2)?;
+    let both = |event: &Event| {
+        signed(
+            event,
+            &[(at(&keys, 0)?, 0, Some(0)), (at(&keys, 1)?, 1, None)],
+        )
+    };
+    Ok(Case {
+        name: "threshold-over-keys",
+        why: None,
+        steps: built(vec![both(&over)?, both(&icp)?]),
+    })
+}
+
+/// A delegated AID rotates by delegated rotations alone: its plain rotation is refused. An AID
+/// nothing delegates may rotate by either, as keripy accepts it: its delegated rotation needs no
+/// approval.
+fn rotation_kind() -> Result<Case, Refusal> {
+    let devices = keys("rotation-kind-device", 3)?;
+    let keys = keys("rotation-kind", 3)?;
+    let icp = incepted(at(&keys, 0)?, at(&keys, 1)?, |d| d)?;
+    let dip = Event::build(
+        Ilk::DelegatedInception,
+        Draft {
+            key_threshold: Some(Threshold::Count(1)),
+            keys: vec![at(&devices, 0)?.public()?],
+            next_threshold: Some(Threshold::Count(1)),
+            next_digests: vec![at(&devices, 1)?.digest()?],
+            delegator: Some(icp.prefix().clone()),
+            ..Draft::default()
+        },
+    )?;
+    let approval = Event::build(
+        Ilk::Interaction,
+        Draft {
+            prefix: Some(icp.prefix().clone()),
+            sn: 1,
+            prior: Some(icp.said().clone()),
+            seals: vec![seal(&dip)],
+            ..Draft::default()
+        },
+    )?;
+    let plain = rotated(
+        Ilk::Rotation,
+        &dip,
+        at(&devices, 1)?,
+        at(&devices, 2)?,
+        |d| d,
+    )?;
+    let drt = rotated(
+        Ilk::DelegatedRotation,
+        &approval,
+        at(&keys, 1)?,
+        at(&keys, 2)?,
+        |d| d,
+    )?;
+    Ok(Case {
+        name: "rotation-kind",
+        why: None,
+        steps: built(vec![
+            signed(&icp, &[(at(&keys, 0)?, 0, Some(0))])?,
+            signed(&approval, &[(at(&keys, 0)?, 0, None)])?,
+            signed(&dip, &[(at(&devices, 0)?, 0, Some(0))])?.sourced(source(&approval)),
+            signed(&plain, &[(at(&devices, 1)?, 0, Some(0))])?,
+            signed(&drt, &[(at(&keys, 1)?, 0, Some(0))])?,
+        ]),
+    })
+}
+
+/// A delegated AID is self-addressing: a delegated inception under a basic prefix is refused.
+fn delegated_basic_prefix() -> Result<Case, Refusal> {
+    let keys = keys("delegated-basic", 3)?;
+    let delegator = incepted(at(&keys, 2)?, at(&keys, 1)?, |d| d)?;
+    let basic = at(&keys, 0)?.public()?;
+    let twin = Event::build(
+        Ilk::DelegatedInception,
+        Draft {
+            key_threshold: Some(Threshold::Count(1)),
+            keys: vec![basic.clone()],
+            next_threshold: Some(Threshold::Count(1)),
+            next_digests: vec![at(&keys, 1)?.digest()?],
+            delegator: Some(delegator.prefix().clone()),
+            ..Draft::default()
+        },
+    )?;
+    // The twin is self-addressing: its prefix is the second copy of its SAID.
+    let said = twin.said().to_text();
+    let dip = forged(
+        &twin,
+        |body| match body.rfind(said) {
+            Some(at) => spliced(body, at, said, basic.to_text()),
+            None => body.to_owned(),
+        },
+        &[(at(&keys, 0)?, 0, Some(0))],
+    )?;
+    Ok(Case {
+        name: "delegated-basic-prefix",
+        why: None,
+        steps: vec![dip],
+    })
+}
+
+/// An establishment-only KEL takes no interaction event, though its current key signs it.
+fn establishment_only() -> Result<Case, Refusal> {
+    let keys = keys("establishment-only", 2)?;
+    let icp = incepted(at(&keys, 0)?, at(&keys, 1)?, |d| Draft {
+        traits: vec!["EO".to_owned()],
+        ..d
+    })?;
+    let ixn = Event::build(
+        Ilk::Interaction,
+        Draft {
+            prefix: Some(icp.prefix().clone()),
+            sn: 1,
+            prior: Some(icp.said().clone()),
+            ..Draft::default()
+        },
+    )?;
+    Ok(Case {
+        name: "establishment-only",
+        why: None,
+        steps: built(vec![
+            signed(&icp, &[(at(&keys, 0)?, 0, Some(0))])?,
+            signed(&ixn, &[(at(&keys, 0)?, 0, None)])?,
+        ]),
+    })
+}
+
+/// An inception, and a rotation that follows it — its prior that inception's SAID, signed by the
+/// phone's committed next key, receipted by the witness — but names another AID.
+pub fn foreign_rotation() -> Result<(Message, Message), Refusal> {
+    let phone = keys("foreign-phone", 3)?;
+    let paper = keys("foreign-paper", 2)?;
+    let witness = Witness::new("foreign-witness");
+    let icp = Event::build(
+        Ilk::Inception,
+        Draft {
+            key_threshold: Some(weights(&[(1, 1), (1, 1)])?),
+            keys: vec![at(&phone, 0)?.public()?, at(&paper, 0)?.public()?],
+            next_threshold: Some(weights(&[(1, 1), (1, 1)])?),
+            next_digests: vec![at(&phone, 1)?.digest()?, at(&paper, 1)?.digest()?],
+            witness_threshold: 1,
+            witnesses: vec![witness.prefix()?],
+            traits: vec!["EO".to_owned()],
+            ..Draft::default()
+        },
+    )?;
+    let rot = Event::build(
+        Ilk::Rotation,
+        Draft {
+            prefix: Some(at(&paper, 1)?.digest()?),
+            sn: 1,
+            prior: Some(icp.said().clone()),
+            key_threshold: Some(Threshold::Count(1)),
+            keys: vec![at(&phone, 1)?.public()?],
+            next_threshold: Some(Threshold::Count(1)),
+            next_digests: vec![at(&phone, 2)?.digest()?],
+            witness_threshold: 1,
+            ..Draft::default()
+        },
+    )?;
+    Ok((
+        signed(&icp, &[(at(&phone, 0)?, 0, Some(0))])?.witnessed(witness.receipt(&icp, 0)?),
+        signed(&rot, &[(at(&phone, 1)?, 0, Some(0))])?.witnessed(witness.receipt(&rot, 0)?),
+    ))
+}
+
+/// `text` when `event`'s text holds it, so that an edit of it cannot miss.
+fn held<'a>(event: &Event, text: &'a str) -> Result<&'a str, Refusal> {
+    if event.text().contains(text) {
+        Ok(text)
+    } else {
+        Err(Refusal::Malformed(format!(
+            "an edit of {text}, which the event does not hold"
+        )))
+    }
+}
+
+/// The anchor list of one key event seal, as the crate writes it with sequence number 0.
+fn event_seal_list(prefix: &str, said: &str) -> String {
+    let seal = format!("{prefix}MAAA{said}");
+    let group = format!("{}{seal}", count::write("-T", seal.len() / 4));
+    format!("{}{group}", count::write("-J", group.len() / 4))
+}
+
+/// `message`'s text with `from` replaced by `to` in its attachments alone.
+fn in_attachments(message: &Message, from: &Primitive, to: &Primitive) -> Result<Step, Refusal> {
+    let text = message.to_text()?;
+    let (event, attachments) = text
+        .split_at_checked(message.event().text().len())
+        .ok_or_else(|| Refusal::Malformed("a message shorter than its event".to_owned()))?;
+    if !attachments.contains(from.to_text()) {
+        return Err(Refusal::Malformed(
+            "an attachment edit that misses".to_owned(),
+        ));
+    }
+    Ok(Step::Forged(format!(
+        "{event}{}",
+        attachments.replacen(from.to_text(), to.to_text(), 1)
+    )))
+}
+
+/// A key list holding a digest is refused, and so is a next-key digest that is a key, both before
+/// any signature is checked; the inception that keeps both kinds is accepted.
+fn listed_kinds() -> Result<Case, Refusal> {
+    let keys = keys("listed-kinds", 3)?;
+    let first = at(&keys, 0)?.public()?;
+    let digest = at(&keys, 2)?.digest()?;
+    let key = at(&keys, 2)?.public()?;
+    let key_list = incepted(at(&keys, 0)?, at(&keys, 1)?, |d| Draft {
+        keys: vec![first, digest],
+        ..d
+    })?;
+    let next_list = incepted(at(&keys, 0)?, at(&keys, 1)?, |d| Draft {
+        next_digests: vec![key],
+        ..d
+    })?;
+    let icp = incepted(at(&keys, 0)?, at(&keys, 1)?, |d| d)?;
+    let by_first = |event: &Event| signed(event, &[(at(&keys, 0)?, 0, Some(0))]);
+    Ok(Case {
+        name: "listed-kinds",
+        why: None,
+        steps: built(vec![
+            by_first(&key_list)?,
+            by_first(&next_list)?,
+            by_first(&icp)?,
+        ]),
+    })
+}
+
+/// A field holding a primitive of another kind is refused as the event is read: a digest seal
+/// holding a key, a key event seal whose SAID is a key or whose AID is a number, and a prior
+/// digest that is a key. The events that keep the kinds are accepted.
+fn field_kinds() -> Result<Case, Refusal> {
+    let keys = keys("field-kinds", 3)?;
+    // A `B` key is as long as a digest, so swapping one for the other keeps every count.
+    let key = Witness::new("field-kinds-key").prefix()?;
+    let data = Primitive::new("E", blake3::hash(b"field-kinds data").as_bytes())?;
+    let aid = Primitive::new("E", blake3::hash(b"field-kinds aid").as_bytes())?;
+    let digest_seal = incepted(at(&keys, 0)?, at(&keys, 1)?, |d| Draft {
+        seals: vec![Seal::Digest(data.clone())],
+        ..d
+    })?;
+    let event_seal = incepted(at(&keys, 0)?, at(&keys, 1)?, |d| Draft {
+        seals: vec![Seal::Event {
+            prefix: aid.clone(),
+            sn: 0,
+            said: data.clone(),
+        }],
+        ..d
+    })?;
+    let icp = incepted(at(&keys, 0)?, at(&keys, 1)?, |d| d)?;
+    let rot = rotated(Ilk::Rotation, &icp, at(&keys, 1)?, at(&keys, 2)?, |d| d)?;
+    let by_first = [(at(&keys, 0)?, 0, Some(0))];
+    let by_second = [(at(&keys, 1)?, 0, Some(0))];
+    let sealed = held(&digest_seal, data.to_text())?;
+    let seal_said = held(&event_seal, data.to_text())?;
+    let seal_list = event_seal_list(aid.to_text(), data.to_text());
+    let seal_list = held(&event_seal, &seal_list)?;
+    let prior = held(&rot, icp.said().to_text())?;
+    Ok(Case {
+        name: "field-kinds",
+        why: None,
+        steps: vec![
+            forged(
+                &digest_seal,
+                |body| body.replacen(sealed, key.to_text(), 1),
+                &by_first,
+            )?,
+            Step::Built(Box::new(signed(&digest_seal, &by_first)?)),
+            forged(
+                &event_seal,
+                |body| body.replacen(seal_said, key.to_text(), 1),
+                &by_first,
+            )?,
+            forged(
+                &event_seal,
+                |body| body.replacen(seal_list, &event_seal_list("MAAF", data.to_text()), 1),
+                &by_first,
+            )?,
+            Step::Built(Box::new(signed(&event_seal, &by_first)?)),
+            Step::Built(Box::new(signed(&icp, &by_first)?)),
+            forged(
+                &rot,
+                |body| body.replacen(prior, key.to_text(), 1),
+                &by_second,
+            )?,
+            Step::Built(Box::new(signed(&rot, &by_second)?)),
+        ],
+    })
+}
+
+/// An attachment holding a primitive of another kind is refused as the message is read: a seal
+/// source couple whose SAID is a key, and a receipt couple whose receiptor is a digest. The
+/// messages that keep the kinds are accepted.
+fn attachment_kinds() -> Result<Case, Refusal> {
+    let keys = keys("attachment-kinds", 4)?;
+    let key = Witness::new("attachment-kinds-key").prefix()?;
+    let digest = Primitive::new("E", blake3::hash(b"attachment-kinds digest").as_bytes())?;
+    let delegator = incepted(at(&keys, 0)?, at(&keys, 1)?, |d| Draft {
+        traits: vec!["EO".to_owned()],
+        ..d
+    })?;
+    let (dip, dip_key) = device("attachment-kinds-delegate", delegator.prefix())?;
+    let rot = rotated(
+        Ilk::Rotation,
+        &delegator,
+        at(&keys, 1)?,
+        at(&keys, 2)?,
+        |d| Draft {
+            seals: vec![seal(&dip)],
+            ..d
+        },
+    )?;
+    let sourced = signed(&dip, &[(&dip_key, 0, Some(0))])?.sourced(source(&rot));
+    let unwitnessed = incepted(at(&keys, 3)?, at(&keys, 2)?, |d| d)?;
+    let (receiptor, signature) = Witness::new("attachment-kinds-receiptor").couple(&unwitnessed)?;
+    let receipted = signed(&unwitnessed, &[(at(&keys, 3)?, 0, Some(0))])?
+        .receipted(receiptor.clone(), signature);
+    Ok(Case {
+        name: "attachment-kinds",
+        why: None,
+        steps: vec![
+            Step::Built(Box::new(signed(
+                &delegator,
+                &[(at(&keys, 0)?, 0, Some(0))],
+            )?)),
+            Step::Built(Box::new(signed(&rot, &[(at(&keys, 1)?, 0, Some(0))])?)),
+            in_attachments(&sourced, rot.said(), &key)?,
+            Step::Built(Box::new(sourced)),
+            in_attachments(&receipted, &receiptor, &digest)?,
+            Step::Built(Box::new(receipted)),
+        ],
+    })
+}
+
+pub fn cases() -> Result<Vec<Case>, Refusal> {
+    Ok(vec![
+        identity()?,
+        delegation()?,
+        unsourced_delegation()?,
+        listed_kinds()?,
+        field_kinds()?,
+        attachment_kinds()?,
+        basic_prefix()?,
+        non_transferable()?,
+        prior_digest()?,
+        witness_lists()?,
+        threshold_over_keys()?,
+        rotation_kind()?,
+        delegated_basic_prefix()?,
+        establishment_only()?,
+    ])
+}
