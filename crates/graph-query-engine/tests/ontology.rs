@@ -213,7 +213,7 @@ fn a_registry_whose_relation_names_what_it_does_not_hold_or_whose_field_has_no_v
         r["type_has_field"]
             .as_array_mut()
             .unwrap()
-            .push(json!(["app:Note:v1", "no-such-field"]))
+            .push(json!(["app:Note:v1", "no-such-field"]));
     });
     assert!(unknown_field.contains("unknown field"), "{unknown_field}");
     let untyped = broken(|r| {
