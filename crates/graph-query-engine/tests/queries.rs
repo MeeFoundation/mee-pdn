@@ -1,6 +1,9 @@
 //! Queries: what the engine answers through a handle, and within which partitions (mia-docs,
 //! `graph-query-engine/queries`).
 
+// Helpers too: clippy's `allow-expect-in-tests` misses one outside a `#[test]` function.
+#![allow(clippy::expect_used)]
+
 mod common;
 
 use common::*;

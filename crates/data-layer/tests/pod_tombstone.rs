@@ -1491,6 +1491,7 @@ async fn a_join_after_a_leave_catches_up_on_the_records_placed_meanwhile() -> Re
 /// flight across the departure and the import, and let go while the
 /// inviter's stream of the joined event's payload is held, so the view
 /// still shows the departure.
+#[allow(clippy::too_many_lines)] // one scenario: the leave, the dial held across it and the join again
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dial_begun_before_a_leave_runs_no_session_on_the_store_joined_again() -> Result<()> {
     let (alice_phone, carol_phone) = (node(QUIET).await?, node(QUIET).await?);

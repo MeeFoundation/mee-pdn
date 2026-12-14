@@ -232,11 +232,11 @@ check: _check-devcontainer-tools
   # `--all-targets` builds the dev targets, and a dev-dependency on
   # `pdn-node/test-util` unifies the feature back in, which would make this
   # line a copy of the next one.
-  cargo clippy --workspace --lib --bins
+  cargo clippy --workspace --lib --bins -- -Dwarnings
   # The observation build is a release build: checked in that profile.
-  cargo clippy -p pdn-node-http --release --features observation --lib --bins
-  cargo clippy -p pdn-mobile --release --features observation --lib
-  cargo clippy --workspace --all-targets $(sh scripts/test-features.sh)
+  cargo clippy -p pdn-node-http --release --features observation --lib --bins -- -Dwarnings
+  cargo clippy -p pdn-mobile --release --features observation --lib -- -Dwarnings
+  cargo clippy --workspace --all-targets $(sh scripts/test-features.sh) -- -Dwarnings
   cargo check --workspace --all-targets $(sh scripts/test-features.sh)
   # The store keeps its own lints, not the workspace's; its warnings and
   # rustdoc's are denied here (an intra-doc link to a private item is one).

@@ -18,6 +18,7 @@ const POD_INTERVAL_SECS: u64 = 300;
 /// A client of the surface, with a TLS configuration of its own (iroh-002):
 /// without one it panics on its first request, plain HTTP included. Its empty
 /// root store trusts no server.
+#[allow(deprecated)] // ring lacks post-quantum key exchange; this client speaks no TLS
 fn client() -> Result<reqwest::Client> {
     let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),

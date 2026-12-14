@@ -75,7 +75,7 @@ Go through `just`, not bare `cargo nextest run`: the recipes enable `pdn-node/te
 
 ## Lint rules
 
-Strict safety-first linting, configured in the workspace `Cargo.toml`, `clippy.toml` and `rustfmt.toml`, enforced by `just check`. Prefer `.get()` and `TryFrom`/`TryInto` over indexing and `as`.
+Strict safety-first linting, configured in the workspace `Cargo.toml`, `clippy.toml` and `rustfmt.toml`, enforced by `just check`, which fails on any warning: a lint at `warn` lets a build or a test run through and stops the check, and with it a pull request. Prefer `.get()` and `TryFrom`/`TryInto` over indexing and `as`.
 
 `just check` also builds every crate's documentation, private items included, with rustdoc's warnings denied, so a doc link that no longer resolves — a renamed function, a constant behind `#[cfg(test)]` — fails it. Outside `crates/pdn-store` a public item's doc may link a private one (`[workspace.lints.rustdoc]` in the workspace `Cargo.toml`): no crate is published, and its docs are read in the source.
 

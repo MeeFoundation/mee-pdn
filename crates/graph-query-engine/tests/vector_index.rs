@@ -2,6 +2,9 @@
 //! nothing downloaded or installed at run time, and kept by name in the graph's directory
 //! (mia-docs, `graph-query-engine/vector-index`).
 
+// Helpers too: clippy's `allow-expect-in-tests` misses one outside a `#[test]` function.
+#![allow(clippy::expect_used)]
+
 mod common;
 
 use std::path::PathBuf;
@@ -21,9 +24,7 @@ fn entry(id: &str, partition: &str, text: &str) -> Entry {
 }
 
 fn unit(i: usize) -> Vec<f32> {
-    let mut v = vec![0.01f32; 8];
-    v[i] = 1.0;
-    v
+    (0..8).map(|j| if j == i { 1.0 } else { 0.01 }).collect()
 }
 
 /// An index is made and searched with nothing installed, and returns the two nearest entries,
@@ -333,7 +334,7 @@ fn index_memory() {
         let vectors: Vec<Vec<f32>> = (0..n)
             .map(|i| {
                 (0..768)
-                    .map(|j| ((i * 31 + j * 17) % 97) as f32 / 97.0)
+                    .map(|j| f32::from(u8::try_from((i * 31 + j * 17) % 97).unwrap()) / 97.0)
                     .collect()
             })
             .collect();
