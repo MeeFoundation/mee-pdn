@@ -453,8 +453,8 @@ pub struct SyncNode {
     /// [`start_blob_collection`](Self::start_blob_collection); a node in
     /// memory has none.
     collecting: Arc<std::sync::atomic::AtomicBool>,
-    /// Set by the stop once the blob store is closed: the collection's task
-    /// then ends at its next ask.
+    /// Set by the stop once the blob store is closed: no collection run goes
+    /// ahead after it.
     blob_store_closed: Arc<std::sync::atomic::AtomicBool>,
     /// What the passes report, so a scenario can order its absence
     /// assertions after runs that happened.
@@ -772,8 +772,8 @@ async fn stop_node(
     step(StopStep::Router);
     // A request a stream read before the router's shutdown still reaches
     // the store, and the store's shutdown closes its database beneath it
-    // at once: the read then poisons the entry and iroh-blobs panics on
-    // its own task.
+    // at once: the request then fails rather than being served
+    // (iroh-blobs-003).
     blob_streams.close();
     let finished = tokio::time::timeout(BLOB_STORE_IDLE_WAIT, async {
         blob_streams.wait().await;
@@ -2287,8 +2287,8 @@ impl SyncNode {
 
     /// What `payload` yields, whole in the blob store and held there for
     /// [`write_pod_record_imported`](Self::write_pod_record_imported); an
-    /// error the stream yields fails the import, and no entry names what it
-    /// left (iroh-blobs-010).
+    /// error the stream yields fails the import, which leaves nothing
+    /// behind (iroh-blobs-010).
     pub async fn import_payload(&self, payload: PayloadStream) -> Result<ImportedPayload> {
         let tag = self.blobs.add_stream(payload).await.temp_tag().await?;
         let len = match self.blobs.status(tag.hash()).await? {
@@ -3240,15 +3240,12 @@ async fn open_blob_store(
         StorageConfig::Directory(directory) => {
             let root = directory.join(BLOBS_DIR);
             let mut store_options = iroh_blobs::store::fs::options::Options::new(&root);
-            remove_import_leftovers(store_options.path.temp_path.clone()).await;
-            let opened = Arc::new(std::sync::OnceLock::new());
             store_options.gc = Some(GcConfig {
                 interval: options.blob_collection_interval.min(BLOB_COLLECTION_TICK),
                 add_protected: Some(protect_hosted(
                     Arc::downgrade(identities),
                     Arc::clone(collecting),
                     Arc::clone(closed),
-                    Arc::clone(&opened),
                     options.blob_collection_interval,
                     #[cfg(feature = "test-util")]
                     Arc::clone(pause),
@@ -3256,61 +3253,25 @@ async fn open_blob_store(
                     Arc::clone(runs),
                 )),
             });
-            let store: iroh_blobs::api::Store =
-                FsStore::load_with_opts(root.join("blobs.db"), store_options)
-                    .await
-                    .with_context(|| {
-                        format!("cannot open the blob store in {}", directory.display())
-                    })?
-                    .into();
-            let _ = opened.set(store.clone());
-            store
+            FsStore::load_with_opts(root.join("blobs.db"), store_options)
+                .await
+                .with_context(|| format!("cannot open the blob store in {}", directory.display()))?
+                .into()
         }
     })
-}
-
-/// Empties the blob store's temp directory before the store opens, under
-/// the directory lock, so no import is under way (iroh-blobs-010). A file
-/// that stays is warned about; the spawn goes on.
-async fn remove_import_leftovers(temp: std::path::PathBuf) {
-    let removed = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-        let entries = match std::fs::read_dir(&temp) {
-            Ok(entries) => entries,
-            Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(cause) => return Err(cause),
-        };
-        for entry in entries {
-            let path = entry?.path();
-            if let Err(cause) = std::fs::remove_file(&path) {
-                tracing::warn!(path = %path.display(), %cause, "an import's leftover stays in the blob store");
-            }
-        }
-        Ok(())
-    })
-    .await;
-    match removed {
-        Ok(Ok(())) => {}
-        Ok(Err(cause)) => {
-            tracing::warn!(%cause, "the blob store's leftover imports could not be listed");
-        }
-        Err(cause) => {
-            tracing::warn!(%cause, "the blob store's leftover imports could not be removed");
-        }
-    }
 }
 
 /// Blob collection's protect callback: every payload a replica of an
 /// identity the node hosts references, the node's one blob store being
 /// every identity's. A run goes ahead once `interval` has passed since the
-/// last and `collecting` is set; every other ask is skipped. Once the
-/// node's stop has closed the store (`closed`), or the node is gone with no
-/// stop to close it, the callback lets the next run fail on the closed
-/// store (iroh-blobs-004).
+/// last and `collecting` is set; every other ask is skipped, and so is every
+/// ask once the node's stop has closed the store (`closed`) or the node is
+/// gone. It holds no handle of the store: iroh-blobs ends the collection's
+/// task once the store is closed or its last handle gone (iroh-blobs-004).
 fn protect_hosted(
     identities: std::sync::Weak<std::sync::RwLock<HashMap<PdnId, Arc<HostedStack>>>>,
     collecting: Arc<std::sync::atomic::AtomicBool>,
     closed: Arc<std::sync::atomic::AtomicBool>,
-    store: Arc<std::sync::OnceLock<iroh_blobs::api::Store>>,
     interval: Duration,
     #[cfg(feature = "test-util")] pause: CollectionPauseSlot,
     #[cfg(feature = "test-util")] runs: Arc<std::sync::atomic::AtomicUsize>,
@@ -3322,25 +3283,15 @@ fn protect_hosted(
         let identities = identities.clone();
         let collecting = Arc::clone(&collecting);
         let closed = Arc::clone(&closed);
-        let store = Arc::clone(&store);
         let next_run = Arc::clone(&next_run);
         #[cfg(feature = "test-util")]
         let pause = Arc::clone(&pause);
         Box::pin(async move {
             let Some(identities) = identities.upgrade() else {
-                // Dropped outside a tokio runtime, so no stop closed the
-                // store: it is closed here.
-                if !closed.swap(true, std::sync::atomic::Ordering::AcqRel) {
-                    if let Some(store) = store.get().cloned() {
-                        // A task of its own: the callback's future has to
-                        // be `Sync`, which the store's calls are not.
-                        let _ = tokio::spawn(async move { store.shutdown().await }).await;
-                    }
-                }
-                return last_collection_run(&store).await;
+                return ProtectOutcome::Abort;
             };
             if closed.load(std::sync::atomic::Ordering::Acquire) {
-                return last_collection_run(&store).await;
+                return ProtectOutcome::Abort;
             }
             let now = std::time::Instant::now();
             match next_run.lock() {
@@ -3374,23 +3325,6 @@ fn protect_hosted(
             ProtectOutcome::Continue
         })
     })
-}
-
-/// The answer that ends the collection's task once the node's stop closed
-/// the store: iroh-blobs drops the store's metadata database before its
-/// shutdown answers, and a run's every call goes there first, so the run
-/// fails before it sweeps anything. A store that still answers is left to a
-/// skipped run instead.
-async fn last_collection_run(
-    store: &std::sync::OnceLock<iroh_blobs::api::Store>,
-) -> ProtectOutcome {
-    let Some(store) = store.get().cloned() else {
-        return ProtectOutcome::Abort;
-    };
-    match tokio::spawn(async move { store.sync_db().await.is_err() }).await {
-        Ok(true) => ProtectOutcome::Continue,
-        _ => ProtectOutcome::Abort,
-    }
 }
 
 /// Every payload hash the replicas of one identity's store reference.

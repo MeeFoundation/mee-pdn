@@ -2499,21 +2499,10 @@ async fn fetch_over(
 ) -> (Outcome, Option<String>) {
     let provider = connection.remote_id();
     let hash = missing.hash;
-    // Opened here: iroh-blobs reports a stream that fails to open as a failure
-    // of the local store (iroh-blobs-007).
-    let pair = match n0_future::time::timeout(NO_PROGRESS, connection.open_bi()).await {
-        Ok(Ok((send, recv))) => iroh_blobs::get::StreamPair::new(
-            u64::try_from(connection.stable_id()).unwrap_or_default(),
-            recv,
-            send,
-        ),
-        Ok(Err(err)) => {
-            debug!(provider = %provider.fmt_short(), %hash, "no stream for a fetch: {err:#}");
-            return (Outcome::Failed, Some(format!("no stream: {err:#}")));
-        }
-        Err(_elapsed) => return (Outcome::Stalled, Some("no stream".to_owned())),
-    };
-    let progress = blobs.remote().execute_get(pair, missing).stream();
+    let progress = blobs
+        .remote()
+        .execute_get(connection.clone(), missing)
+        .stream();
     tokio::pin!(progress);
     loop {
         match n0_future::time::timeout(NO_PROGRESS, progress.next()).await {
@@ -2641,8 +2630,7 @@ mod tests {
     }
 
     /// A request over a connection its provider closed is the provider's
-    /// failure, though iroh-blobs reports a stream that cannot open as a
-    /// failure of the local store (iroh-blobs-007).
+    /// failure, not one of the local store (iroh-blobs-007).
     #[tokio::test]
     async fn a_request_over_a_connection_the_provider_closed_is_the_providers_failure(
     ) -> anyhow::Result<()> {

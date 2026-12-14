@@ -257,7 +257,7 @@ async fn a_dropped_node_leaves_no_blob_collection_running() -> Result<()> {
 }
 
 /// A node dropped outside a tokio runtime, where no stop can run, leaves no
-/// blob collection running either: the collection closes the store itself.
+/// blob collection running either: the store's last handle goes with it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_dropped_outside_a_runtime_leaves_no_blob_collection_running() -> Result<()> {
     let dir = tempfile::tempdir()?;

@@ -10,7 +10,7 @@ What this crate took from n0's `iroh-docs`, and what was done here with each ups
 
 ## Last pass
 
-2026-11-27, at the bump of iroh to 1.5.0; iroh-gossip and iroh-blobs stay at upstream's main, at `cf85954` and `3369597`. Upstream's `main` holds no commit past `8cfeacb`. Its open pull requests titled as fixes are #114, #112, #111, #106, #94, #93 and #88, each with an entry below; since the pass of 2026-10-27 only #88 has changed, by its commit `3389481`, which its entry covers.
+2026-12-14, at the bump of iroh to 1.6.0, of iroh-gossip to its release 0.102.0 and of iroh-blobs to its release 0.104.1, both taken from upstream's main before. Upstream's `main` holds no commit past `8cfeacb`. Its open pull requests titled as fixes are #114, #112, #111, #106, #94, #93 and #88, each with an entry below, and none has a commit since the pass of 2026-11-27.
 
 ## Pull requests
 
