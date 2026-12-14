@@ -170,24 +170,32 @@ fn an_event_before_its_inception_waits_for_it() {
     }
 }
 
-/// An event naming another AID than the key state it is given to is refused, though it follows
-/// that key state's latest event and is signed by the key that event committed to.
+/// An event naming another AID than the key state it is given to is refused at any position: at
+/// the next one, though it follows that key state's latest event and is signed by the key that
+/// event committed to; at one the key state has taken; and ahead of the next one.
 #[test]
 fn an_event_of_another_aid_is_refused() {
     let (icp, foreign) = crate_kels::foreign_rotation().unwrap();
-    let (state, events) = fold([&icp], &[]).unwrap();
-    let verdict = KeyState::accept(
-        Some(&state),
-        &foreign,
-        Context {
-            accepted: &events,
-            ..Context::default()
-        },
-    );
-    assert!(
-        matches!(verdict, Err(Verdict::Refused(Refusal::Invalid(_)))),
-        "{verdict:?}"
-    );
+    let identity = identity().unwrap();
+    for (kel, message, position) in [
+        (std::slice::from_ref(&icp), &foreign, "the next"),
+        (&identity[..3], &foreign, "a taken"),
+        (std::slice::from_ref(&icp), &identity[3], "a later"),
+    ] {
+        let (state, events) = fold(kel, &[]).unwrap();
+        let verdict = KeyState::accept(
+            Some(&state),
+            message,
+            Context {
+                accepted: &events,
+                ..Context::default()
+            },
+        );
+        assert!(
+            matches!(verdict, Err(Verdict::Refused(Refusal::Invalid(_)))),
+            "{position} position: {verdict:?}"
+        );
+    }
 }
 
 /// A receipt given as an event of a KEL is refused as invalid: the receipt is of the subset, its

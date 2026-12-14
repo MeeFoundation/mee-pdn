@@ -1211,6 +1211,102 @@ fn seal_source_couple_at_zero() -> Result<Case, Refusal> {
     })
 }
 
+/// A witness threshold outside its list is refused before any signature is counted: an inception
+/// and a rotation setting witness threshold 2 over one witness are refused though one of their 2
+/// signers signs them, and the inception and rotation setting 1 are accepted.
+fn witness_threshold_first() -> Result<Case, Refusal> {
+    let keys = keys("threshold-first", 10)?;
+    let witness = Witness::new("threshold-first-witness");
+    let listed = vec![witness.prefix()?];
+    let two = |first: usize, map: fn(&Key) -> Result<Primitive, Refusal>| {
+        Ok::<_, Refusal>(vec![map(at(&keys, first)?)?, map(at(&keys, first + 1)?)?])
+    };
+    let incepted_two = |first: usize, witness_threshold: u128| {
+        Event::build(
+            Ilk::Inception,
+            Draft {
+                key_threshold: Some(Threshold::Count(2)),
+                keys: two(first, Key::public)?,
+                next_threshold: Some(Threshold::Count(2)),
+                next_digests: two(first + 2, Key::digest)?,
+                witness_threshold,
+                witnesses: listed.clone(),
+                ..Draft::default()
+            },
+        )
+    };
+    let above = incepted_two(0, 2)?;
+    let icp = incepted_two(4, 1)?;
+    let rotation = |witness_threshold: u128| {
+        Event::build(
+            Ilk::Rotation,
+            Draft {
+                prefix: Some(icp.prefix().clone()),
+                sn: 1,
+                prior: Some(icp.said().clone()),
+                key_threshold: Some(Threshold::Count(2)),
+                keys: two(6, Key::public)?,
+                next_threshold: Some(Threshold::Count(2)),
+                next_digests: two(8, Key::digest)?,
+                witness_threshold,
+                ..Draft::default()
+            },
+        )
+    };
+    let (rotation_above, rot) = (rotation(2)?, rotation(1)?);
+    let by = |event: &Event, signers: &[(&Key, u32, Option<u32>)]| {
+        Ok::<_, Refusal>(signed(event, signers)?.witnessed(witness.receipt(event, 0)?))
+    };
+    Ok(Case {
+        name: "witness-threshold-first",
+        why: None,
+        steps: built(vec![
+            by(&above, &[(at(&keys, 0)?, 0, Some(0))])?,
+            by(
+                &icp,
+                &[(at(&keys, 4)?, 0, Some(0)), (at(&keys, 5)?, 1, Some(1))],
+            )?,
+            by(&rotation_above, &[(at(&keys, 6)?, 0, Some(0))])?,
+            by(
+                &rot,
+                &[(at(&keys, 6)?, 0, Some(0)), (at(&keys, 7)?, 1, Some(1))],
+            )?,
+        ]),
+    })
+}
+
+/// An inception is at sequence number 0: one at 1 is refused for a new AID, and for a basic-prefix
+/// AID whose key state is at 2 one at 1 and one at 5 are refused, before any position is weighed;
+/// the AID's own inception and rotations are accepted.
+fn inception_past_zero() -> Result<Case, Refusal> {
+    let keys = keys("inception-past-zero", 4)?;
+    let fresh = incepted(at(&keys, 0)?, at(&keys, 1)?, |d| Draft { sn: 1, ..d })?;
+    let basic = at(&keys, 0)?.public()?;
+    let at_sn = |sn: u128| {
+        incepted(at(&keys, 0)?, at(&keys, 1)?, |d| Draft {
+            prefix: Some(basic.clone()),
+            sn,
+            ..d
+        })
+    };
+    let icp = at_sn(0)?;
+    let rot1 = rotated(Ilk::Rotation, &icp, at(&keys, 1)?, at(&keys, 2)?, |d| d)?;
+    let rot2 = rotated(Ilk::Rotation, &rot1, at(&keys, 2)?, at(&keys, 3)?, |d| d)?;
+    let by_first = |event: &Event| signed(event, &[(at(&keys, 0)?, 0, Some(0))]);
+    Ok(Case {
+        name: "inception-past-zero",
+        why: None,
+        steps: built(vec![
+            by_first(&fresh)?,
+            by_first(&icp)?,
+            signed(&rot1, &[(at(&keys, 1)?, 0, Some(0))])?,
+            signed(&rot2, &[(at(&keys, 2)?, 0, Some(0))])?,
+            by_first(&at_sn(1)?)?,
+            by_first(&at_sn(5)?)?,
+        ]),
+    })
+}
+
 pub fn cases() -> Result<Vec<Case>, Refusal> {
     Ok(vec![
         identity()?,
@@ -1233,5 +1329,7 @@ pub fn cases() -> Result<Vec<Case>, Refusal> {
         witness_counted_once()?,
         seal_source_couple_elsewhere()?,
         seal_source_couple_at_zero()?,
+        witness_threshold_first()?,
+        inception_past_zero()?,
     ])
 }

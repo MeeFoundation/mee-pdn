@@ -108,6 +108,14 @@ impl KeyState {
         if event.ilk() == Ilk::Receipt {
             return Err(refused("a receipt is no event of a KEL"));
         }
+        // Before the position: keripy finds the key state by the event's prefix, so another AID's
+        // event never meets this one's positions.
+        if state.is_some_and(|s| event.prefix() != &s.prefix) {
+            return Err(refused("an event of another AID"));
+        }
+        if event.ilk().is_inception() && event.sn() != 0 {
+            return Err(refused("an inception past sequence number 0"));
+        }
         if let Some(verdict) = position(state, message, context.accepted) {
             return Err(verdict);
         }
@@ -182,9 +190,6 @@ impl KeyState {
         if self.next_digests.is_empty() {
             return Err(refused("an event of an AID that commits to no next key"));
         }
-        if event.prefix() != &self.prefix {
-            return Err(refused("an event of another AID"));
-        }
         if event.prior() != Some(&self.said) {
             return Err(refused("a prior digest other than the latest event's SAID"));
         }
@@ -218,6 +223,7 @@ impl KeyState {
                 let (key_threshold, next_threshold) = keys_and_next(event)?;
                 let witnesses = rotated(&self.witnesses, event.cuts(), event.adds())?;
                 let witness_threshold = event.witness_threshold().unwrap_or(0);
+                bounded(witness_threshold, &witnesses)?;
                 let verified = signed(message, event.keys(), &key_threshold, &witnesses)?;
                 let exposed =
                     |v: &Verified| v.ondex.and_then(|o| self.exposes(event.keys(), v.index, o));
@@ -229,7 +235,6 @@ impl KeyState {
                 if !self.next_threshold.met_by(&slots_exposed) {
                     return Err(Verdict::AwaitingSignatures);
                 }
-                bounded(witness_threshold, &witnesses)?;
                 if context.validator == Validator::Remote {
                     receipted(message, &witnesses, witness_threshold)?;
                 }
@@ -299,9 +304,6 @@ fn incept(message: &Message, context: Context<'_>) -> Result<KeyState, Verdict> 
     if !event.ilk().is_inception() {
         return Err(Verdict::AwaitingPrior { sn: 0 });
     }
-    if event.sn() != 0 {
-        return Err(refused("an inception past sequence number 0"));
-    }
     let establishment_only = event
         .traits()
         .iter()
@@ -319,8 +321,8 @@ fn incept(message: &Message, context: Context<'_>) -> Result<KeyState, Verdict> 
         return Err(refused("a witness listed twice"));
     }
     let witness_threshold = event.witness_threshold().unwrap_or(0);
-    let verified = signed(message, event.keys(), &key_threshold, &witnesses)?;
     bounded(witness_threshold, &witnesses)?;
+    let verified = signed(message, event.keys(), &key_threshold, &witnesses)?;
     if context.validator == Validator::Remote {
         receipted(message, &witnesses, witness_threshold)?;
     }
