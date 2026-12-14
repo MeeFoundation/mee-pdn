@@ -22,6 +22,6 @@ runs:
         echo "specs=$specs" >> "$GITHUB_OUTPUT"
 
     - name: Install
-      uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+      uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
       with:
         tool: ${{ steps.versions.outputs.specs }}
