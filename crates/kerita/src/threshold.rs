@@ -170,6 +170,7 @@ impl Threshold {
     pub fn met_by(&self, signers: &[usize]) -> bool {
         match self {
             Self::Count(n) => {
+                // A key counts once under however many codes it signs; keripy counts each code.
                 let mut distinct = signers.to_vec();
                 distinct.sort_unstable();
                 distinct.dedup();
@@ -316,6 +317,14 @@ mod tests {
         assert!(!Threshold::Count(0).met_by(&[]));
         assert!(!Threshold::Count(0).met_by(&[0, 1]));
         assert!(Threshold::Count(1).met_by(&[0]));
+    }
+
+    /// A key signing twice counts once toward a count: 2 signatures at one index do not meet a
+    /// count of 2.
+    #[test]
+    fn a_signer_counts_once_toward_a_count() {
+        assert!(!Threshold::Count(2).met_by(&[0, 0]));
+        assert!(Threshold::Count(2).met_by(&[0, 1, 0]));
     }
 
     #[test]

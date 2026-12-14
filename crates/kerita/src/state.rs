@@ -1,6 +1,6 @@
 //! Key state: a KEL folded event by event, and the verdict for an event that does not advance
-//! it. The checks run in keripy's order, so the answer to an event is keripy's answer. Spec:
-//! `kerita/key-state`.
+//! it. The checks run in keripy's order, so the answer to an event is keripy's answer, but for
+//! the deviations the conformance spec lists. Spec: `kerita/key-state`.
 
 use alloc::borrow::ToOwned;
 use alloc::boxed::Box;
@@ -238,7 +238,7 @@ impl KeyState {
                     .as_ref()
                     .filter(|_| context.validator == Validator::Remote)
                 {
-                    approved(message, delegator, context.delegator)?;
+                    approved(event, delegator, context.delegator)?;
                 }
                 Ok(Self {
                     sn: event.sn(),
@@ -329,7 +329,7 @@ fn incept(message: &Message, context: Context<'_>) -> Result<KeyState, Verdict> 
         .as_ref()
         .filter(|_| context.validator == Validator::Remote)
     {
-        approved(message, delegator, context.delegator)?;
+        approved(event, delegator, context.delegator)?;
     }
     Ok(KeyState {
         prefix: event.prefix().clone(),
@@ -506,6 +506,7 @@ fn receipted(message: &Message, witnesses: &[Primitive], threshold: u128) -> Res
                 .map(|(w, _)| w),
         )
         .collect();
+    // A witness counts once under however many codes its receipt comes; keripy counts each code.
     receiptors.sort_by(|a, b| a.to_text().cmp(b.to_text()));
     receiptors.dedup();
     if u128::try_from(receiptors.len()).is_ok_and(|n| n >= threshold) {
@@ -515,28 +516,21 @@ fn receipted(message: &Message, witnesses: &[Primitive], threshold: u128) -> Res
     }
 }
 
-/// The delegator's accepted events anchor a key event seal of the delegated event — in the event
-/// the seal source couple names, when the message carries one.
-fn approved(message: &Message, delegator: &Primitive, events: &[Event]) -> Result<(), Verdict> {
-    let event = message.event();
-    let waiting = || Verdict::AwaitingDelegator {
-        delegator: delegator.clone(),
-    };
+/// The delegator's accepted events anchor a key event seal of `event`, whichever event a seal
+/// source couple names: the couple refers to the approval and approves nothing.
+fn approved(event: &Event, delegator: &Primitive, events: &[Event]) -> Result<(), Verdict> {
     let seal = Seal::Event {
         prefix: event.prefix().clone(),
         sn: event.sn(),
         said: event.said().clone(),
     };
-    let anchors = |e: &&Event| e.prefix() == delegator && e.seals().contains(&seal);
-    let found = match message.source() {
-        Some(source) => events
-            .iter()
-            .find(|e| e.sn() == source.sn && e.said() == &source.said)
-            .filter(|e| anchors(e))
-            .or_else(|| events.iter().find(anchors)),
-        None => events.iter().find(anchors),
-    };
-    found.map(|_| ()).ok_or_else(waiting)
+    events
+        .iter()
+        .any(|e| e.prefix() == delegator && e.seals().contains(&seal))
+        .then_some(())
+        .ok_or_else(|| Verdict::AwaitingDelegator {
+            delegator: delegator.clone(),
+        })
 }
 
 fn refused(why: &str) -> Verdict {

@@ -94,6 +94,34 @@ impl View {
     }
 }
 
+/// The deviations from keripy the conformance spec lists, by the marker a vector's reason names
+/// after its step: the crate's answer at that step, and keripy's.
+const DEVIATIONS: [(&str, &str, &str); 7] = [
+    ("superseding recovery", "LikelyDuplicitousError", "accepted"),
+    ("unsourced delegation", "accepted", "MissingDelegationError"),
+    (
+        "seal source couple elsewhere",
+        "accepted",
+        "MissingDelegationError",
+    ),
+    ("seal source couple at 0", "accepted", "ValidationError"),
+    ("receipt couple", "accepted", "MissingWitnessSignatureError"),
+    ("one key counted once", "MissingSignatureError", "accepted"),
+    (
+        "one witness counted once",
+        "MissingWitnessSignatureError",
+        "accepted",
+    ),
+];
+
+/// The step a vector's reason names and the marker after it, as in `step 7: superseding
+/// recovery` or `step 2: unsourced delegation: <why>`.
+fn marked(why: &str) -> Option<(usize, &str)> {
+    let (step, rest) = why.strip_prefix("step ")?.split_once(": ")?;
+    let marker = rest.split_once(':').map_or(rest, |(marker, _)| marker);
+    Some((step.parse().ok()?, marker))
+}
+
 /// keripy's answer for a verdict of the crate's.
 fn answer(verdict: &Result<(), Verdict>) -> &'static str {
     match verdict {
@@ -172,12 +200,11 @@ fn keripy_state(s: &Value) -> Value {
 /// the ones the crate wrote — gets keripy's answer from the crate, and every step keripy accepted
 /// leaves keripy's key state, and an event keripy refuses as it reads it the crate refuses as it
 /// reads it too; an answer that waits names what it waits for as the validator holds it; a KEL
-/// outside the subset meets a refusal as unsupported. A KEL
-/// resting on keripy's rule for a validator's own events from another source is outside what the
-/// crate decides, and is counted apart; one where keripy supersedes an accepted event matches
-/// keripy up to that event, which the crate answers as likely duplicitous; one where a delegated
-/// event comes without its seal source couple matches keripy up to that event, which the crate
-/// accepts and keripy holds back. A listed deviation the replay never reaches fails it.
+/// outside the subset meets a refusal as unsupported. A KEL resting on keripy's rule for a
+/// validator's own events from another source is outside what the crate decides, and is counted
+/// apart; one with a deviation the conformance spec lists matches keripy up to the deviating
+/// step, where the crate and keripy give the answers [`DEVIATIONS`] names, and fails when the
+/// replay never reaches that step.
 #[test]
 #[allow(clippy::too_many_lines)] // one replay: every directory, every kind of vector beside the others
 fn kels_fold_as_keripy_folds_them() {
@@ -198,30 +225,19 @@ fn kels_fold_as_keripy_folds_them() {
             let steps = v["input"]["steps"].as_array().unwrap();
             let outcomes = v["keripy"]["steps"].as_array().unwrap();
             let mut validator = View::default();
-            let why = v["why"].as_str().unwrap_or_default();
-            let deviating_step = |marker: &str| -> Option<usize> {
-                why.contains(marker)
-                    .then(|| {
-                        why.trim_start_matches("step ")
-                            .split(':')
-                            .next()?
-                            .parse()
-                            .ok()
-                    })
-                    .flatten()
-            };
-            // Superseding recovery: keripy replaces an accepted event, the crate keeps it.
-            let supersedes = deviating_step("superseding recovery");
-            let unsourced = deviating_step("unsourced delegation");
-            let same = v["expect"] == "same" || supersedes.is_some();
-            if v["why"]
-                .as_str()
-                .is_some_and(|why| why.contains("outside:"))
-            {
+            let marked = v["why"].as_str().and_then(marked);
+            if marked.is_some_and(|(_, marker)| marker == "outside") {
                 // A rule of keripy's the crate does not take: the event's source.
                 replayed[2] += 1;
                 continue;
             }
+            let deviation = marked.and_then(|(at, marker)| {
+                DEVIATIONS
+                    .iter()
+                    .find(|(listed, ..)| *listed == marker)
+                    .map(|deviation| (at, deviation))
+            });
+            let same = v["expect"] == "same" || deviation.is_some();
             let mut unsupported = false;
             let mut deviated = false;
             for (n, (step, keripy)) in steps.iter().zip(outcomes).enumerate() {
@@ -243,18 +259,11 @@ fn kels_fold_as_keripy_folds_them() {
                 }
                 let outcome = keripy["outcome"].as_str().unwrap();
                 // Before the unsupported check, so a deviation answered as unsupported fails here.
-                if supersedes == Some(n) {
-                    assert!(
-                        matches!(verdict, Err(Verdict::LikelyDuplicitous { .. })),
-                        "{id} step {n}: a superseding rotation was answered {verdict:?}"
-                    );
-                    deviated = true;
-                    break;
-                }
-                if unsourced == Some(n) {
-                    assert!(
-                        verdict.is_ok() && outcome == "MissingDelegationError",
-                        "{id} step {n}: an unsourced delegated event was answered {verdict:?}, by keripy {outcome}"
+                if let Some((_, (marker, ours, keripy))) = deviation.filter(|(at, _)| *at == n) {
+                    assert_eq!(
+                        (answer(&verdict), outcome),
+                        (*ours, *keripy),
+                        "{id} step {n}: {marker}: {verdict:?}"
                     );
                     deviated = true;
                     break;
@@ -288,16 +297,16 @@ fn kels_fold_as_keripy_folds_them() {
                     );
                 }
             }
-            if let Some(step) = supersedes.or(unsourced) {
+            if let Some((at, (marker, ..))) = deviation {
                 assert!(
                     deviated,
-                    "{id}: the deviation listed at step {step} was never reached"
+                    "{id}: the {marker} listed at step {at} was never reached"
                 );
             }
-            if same && supersedes.is_none() {
+            if same {
                 refolded += refold(&id, &validator).unwrap();
             }
-            if supersedes.is_some() || unsourced.is_some() {
+            if deviation.is_some() {
                 replayed[2] += 1;
             } else if same {
                 assert!(

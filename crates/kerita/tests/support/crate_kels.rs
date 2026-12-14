@@ -3,7 +3,8 @@
 //! rotation, a digest seal in every establishment event, a change of witnesses with the cut
 //! witness's receipt as a couple — with the steps keripy must hold back; a delegation an
 //! establishment-only delegator approves with rotations; then one KEL for each rule of the key
-//! state that refuses an event, the refused event beside one keripy accepts. Seeds are fixed and
+//! state that refuses an event, the refused event beside one keripy accepts; and one KEL for each
+//! deviation from keripy the conformance spec lists, the deviating event last. Seeds are fixed and
 //! ECDSA signing is deterministic (RFC 6979), so the bytes are the same on every run.
 // Each test binary uses part of this module.
 #![allow(dead_code)]
@@ -951,6 +952,265 @@ fn attachment_kinds() -> Result<Case, Refusal> {
     })
 }
 
+/// A listed witness's receipt couple attached to the event counts toward the witness threshold as
+/// its indexed receipt does: both inceptions are accepted, where keripy holds back the one
+/// receipted by a couple alone.
+fn receipt_couple() -> Result<Case, Refusal> {
+    let keys = keys("receipt-couple", 4)?;
+    let witness = Witness::new("receipt-couple-witness");
+    let listed = vec![witness.prefix()?];
+    let witnessed = |key: usize, next: usize| -> Result<Event, Refusal> {
+        incepted(at(&keys, key)?, at(&keys, next)?, |d| Draft {
+            witness_threshold: 1,
+            witnesses: listed.clone(),
+            ..d
+        })
+    };
+    let indexed = witnessed(0, 1)?;
+    let coupled = witnessed(2, 3)?;
+    let (receiptor, signature) = witness.couple(&coupled)?;
+    Ok(Case {
+        name: "receipt-couple",
+        why: Some(
+            "step 1: receipt couple: the crate counts a listed witness's receipt couple attached \
+             to the event toward the witness threshold, as the KERI specification makes a \
+             non-transferable witness's couple its receipt; keripy reads the couples attached to \
+             an event only once it accepts the event, and holds back one receipted by couples \
+             alone",
+        ),
+        steps: built(vec![
+            signed(&indexed, &[(at(&keys, 0)?, 0, Some(0))])?
+                .witnessed(witness.receipt(&indexed, 0)?),
+            signed(&coupled, &[(at(&keys, 2)?, 0, Some(0))])?.receipted(receiptor, signature),
+        ]),
+    })
+}
+
+/// `message` with its first signature attached again under a second code: the current-only one
+/// when `exposing` is false, the big one exposing the same prior next-key slot when it is true.
+fn signed_twice(message: Message, key: &Key, exposing: bool) -> Result<Message, Refusal> {
+    let first = message
+        .signatures()
+        .first()
+        .cloned()
+        .ok_or_else(|| Refusal::Malformed("no signature to attach twice".to_owned()))?;
+    let public = key.public()?;
+    let again = if exposing {
+        // `new` takes the big code only for a slot other than the index; its soft part is the
+        // index in 2 characters, then the slot in 2.
+        let elsewhere = IndexedSignature::new(&public, first.index(), Some(1), first.raw())?;
+        let text = elsewhere.to_text();
+        let (head, slot) = text
+            .split_at_checked(4)
+            .and_then(|(head, tail)| Some((head, tail.strip_prefix("AB")?)))
+            .ok_or_else(|| Refusal::Malformed(format!("{text}: no slot 1 to rewrite")))?;
+        IndexedSignature::read(&format!("{head}AA{slot}"))?
+    } else {
+        IndexedSignature::new(&public, first.index(), None, first.raw())?
+    };
+    if exposing && (again.ondex() != first.ondex() || again.code() == first.code()) {
+        return Err(Refusal::Malformed(format!(
+            "{}: not the slot of {} under another code",
+            again.to_text(),
+            first.to_text()
+        )));
+    }
+    message.signed(&public, again)
+}
+
+/// A key counts once toward a count threshold, however many codes its signature comes under: an
+/// inception under count 2 signed by both its keys is accepted, one signed by one key under 2
+/// codes waits for signatures, where keripy accepts it.
+fn key_counted_once() -> Result<Case, Refusal> {
+    let keys = keys("key-counted-once", 6)?;
+    let two = |first: usize| -> Result<Event, Refusal> {
+        let listed = vec![at(&keys, first)?.public()?, at(&keys, first + 1)?.public()?];
+        incepted(at(&keys, first)?, at(&keys, first + 2)?, |d| Draft {
+            key_threshold: Some(Threshold::Count(2)),
+            keys: listed,
+            ..d
+        })
+    };
+    let both = two(0)?;
+    let one = two(3)?;
+    Ok(Case {
+        name: "key-counted-once",
+        why: Some(
+            "step 1: one key counted once: the crate counts a key once toward a threshold, \
+             however many codes its signature comes under, as a threshold counts the keys that \
+             sign; keripy counts the signature under each code apart",
+        ),
+        steps: built(vec![
+            signed(
+                &both,
+                &[(at(&keys, 0)?, 0, Some(0)), (at(&keys, 1)?, 1, Some(1))],
+            )?,
+            signed_twice(
+                signed(&one, &[(at(&keys, 3)?, 0, Some(0))])?,
+                at(&keys, 3)?,
+                false,
+            )?,
+        ]),
+    })
+}
+
+/// A committed key counts once toward the prior next threshold, however many codes its signature
+/// comes under: a rotation under next threshold 2 that both committed keys sign is accepted, one
+/// that one committed key signs under 2 codes waits for signatures, where keripy accepts it.
+fn next_key_counted_once() -> Result<Case, Refusal> {
+    let keys = keys("next-key-counted-once", 8)?;
+    let committing = |first: usize| -> Result<Event, Refusal> {
+        let next = vec![
+            at(&keys, first + 1)?.digest()?,
+            at(&keys, first + 2)?.digest()?,
+        ];
+        incepted(at(&keys, first)?, at(&keys, first + 1)?, |d| Draft {
+            next_threshold: Some(Threshold::Count(2)),
+            next_digests: next,
+            ..d
+        })
+    };
+    let (both, one) = (committing(0)?, committing(4)?);
+    let by_both = {
+        let listed = vec![at(&keys, 1)?.public()?, at(&keys, 2)?.public()?];
+        rotated(Ilk::Rotation, &both, at(&keys, 1)?, at(&keys, 3)?, |d| {
+            Draft { keys: listed, ..d }
+        })?
+    };
+    let by_one = rotated(Ilk::Rotation, &one, at(&keys, 5)?, at(&keys, 7)?, |d| d)?;
+    Ok(Case {
+        name: "next-key-counted-once",
+        why: Some(
+            "step 3: one key counted once: the crate counts a committed key once toward the prior \
+             next threshold, however many codes its signature comes under, as a threshold counts \
+             the keys that sign; keripy counts the signature under each code apart, so that one \
+             committed key rotates an AID whose next threshold asks for 2",
+        ),
+        steps: built(vec![
+            signed(&both, &[(at(&keys, 0)?, 0, Some(0))])?,
+            signed(
+                &by_both,
+                &[(at(&keys, 1)?, 0, Some(0)), (at(&keys, 2)?, 1, Some(1))],
+            )?,
+            signed(&one, &[(at(&keys, 4)?, 0, Some(0))])?,
+            signed_twice(
+                signed(&by_one, &[(at(&keys, 5)?, 0, Some(0))])?,
+                at(&keys, 5)?,
+                true,
+            )?,
+        ]),
+    })
+}
+
+/// A witness counts once toward the witness threshold, however many codes its receipt comes
+/// under: an inception under witness threshold 2 receipted by both its witnesses is accepted, one
+/// receipted by one witness under 2 codes waits for receipts, where keripy accepts it.
+fn witness_counted_once() -> Result<Case, Refusal> {
+    let keys = keys("witness-counted-once", 4)?;
+    let [w0, w1] = ["witness-counted-once-0", "witness-counted-once-1"].map(Witness::new);
+    let listed = vec![w0.prefix()?, w1.prefix()?];
+    let witnessed = |key: usize, next: usize| -> Result<Event, Refusal> {
+        incepted(at(&keys, key)?, at(&keys, next)?, |d| Draft {
+            witness_threshold: 2,
+            witnesses: listed.clone(),
+            ..d
+        })
+    };
+    let (both, one) = (witnessed(0, 1)?, witnessed(2, 3)?);
+    let indexed = w0.receipt(&one, 0)?;
+    let current_only = IndexedSignature::new(&w0.prefix()?, 0, None, indexed.raw())?;
+    Ok(Case {
+        name: "witness-counted-once",
+        why: Some(
+            "step 1: one witness counted once: the crate counts a witness once toward the witness \
+             threshold, however many codes its receipt comes under, as the threshold counts the \
+             witnesses that receipt; keripy counts the receipt under each code apart",
+        ),
+        steps: built(vec![
+            receipted(
+                signed(&both, &[(at(&keys, 0)?, 0, Some(0))])?,
+                &[(&w0, 0), (&w1, 1)],
+            )?,
+            signed(&one, &[(at(&keys, 2)?, 0, Some(0))])?
+                .witnessed(indexed)
+                .witnessed(current_only),
+        ]),
+    })
+}
+
+/// A seal source couple naming a rotation of the delegator that anchors no seal of the delegated
+/// event changes nothing: the delegate whose couple names the approving rotation 2 and the one
+/// whose couple names rotation 1 are both accepted, where keripy holds the second back until its
+/// escrow pass.
+fn seal_source_couple_elsewhere() -> Result<Case, Refusal> {
+    let keys = keys("source-elsewhere", 4)?;
+    let icp = incepted(at(&keys, 0)?, at(&keys, 1)?, |d| Draft {
+        traits: vec!["EO".to_owned()],
+        ..d
+    })?;
+    let (named, named_key) = device("source-elsewhere-named", icp.prefix())?;
+    let (elsewhere, elsewhere_key) = device("source-elsewhere-other", icp.prefix())?;
+    let rot1 = rotated(Ilk::Rotation, &icp, at(&keys, 1)?, at(&keys, 2)?, |d| d)?;
+    let rot2 = rotated(Ilk::Rotation, &rot1, at(&keys, 2)?, at(&keys, 3)?, |d| {
+        Draft {
+            seals: vec![seal(&named), seal(&elsewhere)],
+            ..d
+        }
+    })?;
+    Ok(Case {
+        name: "seal-source-couple-elsewhere",
+        why: Some(
+            "step 4: seal source couple elsewhere: the crate finds the approval among its \
+             delegator's accepted events whichever event a seal source couple names, as the KERI \
+             specification makes the seal in the delegator's KEL the approval and a source \
+             couple a reference to it; keripy drops a couple naming an event that anchors no \
+             seal of the delegated event, and holds the event back until its escrow pass",
+        ),
+        steps: built(vec![
+            signed(&icp, &[(at(&keys, 0)?, 0, Some(0))])?,
+            signed(&rot1, &[(at(&keys, 1)?, 0, Some(0))])?,
+            signed(&rot2, &[(at(&keys, 2)?, 0, Some(0))])?,
+            signed(&named, &[(&named_key, 0, Some(0))])?.sourced(source(&rot2)),
+            signed(&elsewhere, &[(&elsewhere_key, 0, Some(0))])?.sourced(source(&rot1)),
+        ]),
+    })
+}
+
+/// A seal source couple naming sequence number 0 changes nothing either: the delegate whose
+/// couple names the approving rotation and the one whose couple names the delegator's inception
+/// are both accepted, where keripy refuses the second.
+fn seal_source_couple_at_zero() -> Result<Case, Refusal> {
+    let keys = keys("source-at-zero", 3)?;
+    let icp = incepted(at(&keys, 0)?, at(&keys, 1)?, |d| Draft {
+        traits: vec!["EO".to_owned()],
+        ..d
+    })?;
+    let (named, named_key) = device("source-at-zero-named", icp.prefix())?;
+    let (inception, inception_key) = device("source-at-zero-inception", icp.prefix())?;
+    let rot1 = rotated(Ilk::Rotation, &icp, at(&keys, 1)?, at(&keys, 2)?, |d| {
+        Draft {
+            seals: vec![seal(&named), seal(&inception)],
+            ..d
+        }
+    })?;
+    Ok(Case {
+        name: "seal-source-couple-at-zero",
+        why: Some(
+            "step 3: seal source couple at 0: the crate finds the approval among its delegator's \
+             accepted events whichever event a seal source couple names, as the KERI \
+             specification makes the seal in the delegator's KEL the approval and a source \
+             couple a reference to it; keripy refuses a delegated event whose couple names \
+             sequence number 0, which it takes for no delegating event",
+        ),
+        steps: built(vec![
+            signed(&icp, &[(at(&keys, 0)?, 0, Some(0))])?,
+            signed(&rot1, &[(at(&keys, 1)?, 0, Some(0))])?,
+            signed(&named, &[(&named_key, 0, Some(0))])?.sourced(source(&rot1)),
+            signed(&inception, &[(&inception_key, 0, Some(0))])?.sourced(source(&icp)),
+        ]),
+    })
+}
+
 pub fn cases() -> Result<Vec<Case>, Refusal> {
     Ok(vec![
         identity()?,
@@ -967,5 +1227,11 @@ pub fn cases() -> Result<Vec<Case>, Refusal> {
         rotation_kind()?,
         delegated_basic_prefix()?,
         establishment_only()?,
+        receipt_couple()?,
+        key_counted_once()?,
+        next_key_counted_once()?,
+        witness_counted_once()?,
+        seal_source_couple_elsewhere()?,
+        seal_source_couple_at_zero()?,
     ])
 }
