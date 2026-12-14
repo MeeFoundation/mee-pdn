@@ -67,6 +67,31 @@ impl View {
         entry.1.push(event.clone());
         Ok(())
     }
+
+    /// `verdict` on `message` with what it waits for named as this view holds it before the
+    /// message: the next position, the event accepted at the rival's position and the rival, the
+    /// delegator of the event or of its AID; `None` when the view holds nothing to name.
+    fn named(&self, message: &Message, verdict: &Verdict) -> Option<Verdict> {
+        let event = message.event();
+        let known = self.kels.get(event.prefix().to_text());
+        Some(match verdict {
+            Verdict::AwaitingPrior { .. } => Verdict::AwaitingPrior {
+                sn: known.map_or(0, |(s, _)| s.sn() + 1),
+            },
+            Verdict::LikelyDuplicitous { .. } => Verdict::LikelyDuplicitous {
+                accepted: known?
+                    .1
+                    .get(usize::try_from(event.sn()).ok()?)?
+                    .said()
+                    .clone(),
+                rival: Box::new(message.clone()),
+            },
+            Verdict::AwaitingDelegator { .. } => Verdict::AwaitingDelegator {
+                delegator: event.delegator().or_else(|| known?.0.delegator())?.clone(),
+            },
+            other => other.clone(),
+        })
+    }
 }
 
 /// keripy's answer for a verdict of the crate's.
@@ -146,12 +171,13 @@ fn keripy_state(s: &Value) -> Value {
 /// Every step of every KEL of the subset that keripy's validators were given — keripy's own and
 /// the ones the crate wrote — gets keripy's answer from the crate, and every step keripy accepted
 /// leaves keripy's key state, and an event keripy refuses as it reads it the crate refuses as it
-/// reads it too; a KEL outside the subset meets a refusal as unsupported. A KEL
+/// reads it too; an answer that waits names what it waits for as the validator holds it; a KEL
+/// outside the subset meets a refusal as unsupported. A KEL
 /// resting on keripy's rule for a validator's own events from another source is outside what the
 /// crate decides, and is counted apart; one where keripy supersedes an accepted event matches
 /// keripy up to that event, which the crate answers as likely duplicitous; one where a delegated
 /// event comes without its seal source couple matches keripy up to that event, which the crate
-/// accepts and keripy holds back.
+/// accepts and keripy holds back. A listed deviation the replay never reaches fails it.
 #[test]
 #[allow(clippy::too_many_lines)] // one replay: every directory, every kind of vector beside the others
 fn kels_fold_as_keripy_folds_them() {
@@ -197,37 +223,48 @@ fn kels_fold_as_keripy_folds_them() {
                 continue;
             }
             let mut unsupported = false;
+            let mut deviated = false;
             for (n, (step, keripy)) in steps.iter().zip(outcomes).enumerate() {
                 let message = match step["message"].as_str() {
                     Some(raw) => Message::read(raw.as_bytes(), &LIMITS).map(|(m, _)| m),
                     None => assembled(step),
                 };
                 let read = message.is_ok();
-                let verdict = match message {
-                    Ok(message) => validator.give(&message, checked_by(step).unwrap()),
-                    Err(refusal) => Err(Verdict::Refused(refusal)),
+                let verdict = match &message {
+                    Ok(message) => validator.give(message, checked_by(step).unwrap()),
+                    Err(refusal) => Err(Verdict::Refused(refusal.clone())),
                 };
+                if let (Ok(message), Err(waiting)) = (&message, &verdict) {
+                    assert_eq!(
+                        Some(waiting),
+                        validator.named(message, waiting).as_ref(),
+                        "{id} step {n}: what the answer names"
+                    );
+                }
+                let outcome = keripy["outcome"].as_str().unwrap();
+                // Before the unsupported check, so a deviation answered as unsupported fails here.
+                if supersedes == Some(n) {
+                    assert!(
+                        matches!(verdict, Err(Verdict::LikelyDuplicitous { .. })),
+                        "{id} step {n}: a superseding rotation was answered {verdict:?}"
+                    );
+                    deviated = true;
+                    break;
+                }
+                if unsourced == Some(n) {
+                    assert!(
+                        verdict.is_ok() && outcome == "MissingDelegationError",
+                        "{id} step {n}: an unsourced delegated event was answered {verdict:?}, by keripy {outcome}"
+                    );
+                    deviated = true;
+                    break;
+                }
                 if matches!(verdict, Err(Verdict::Refused(Refusal::Unsupported(_)))) {
                     unsupported = true;
                     break;
                 }
                 if !same {
                     continue;
-                }
-                if supersedes == Some(n) {
-                    assert!(
-                        matches!(verdict, Err(Verdict::LikelyDuplicitous { .. })),
-                        "{id} step {n}: a superseding rotation was answered {verdict:?}"
-                    );
-                    break;
-                }
-                let outcome = keripy["outcome"].as_str().unwrap();
-                if unsourced == Some(n) {
-                    assert!(
-                        verdict.is_ok() && outcome == "MissingDelegationError",
-                        "{id} step {n}: an unsourced delegated event was answered {verdict:?}, by keripy {outcome}"
-                    );
-                    break;
                 }
                 if outcome == "ParseError" {
                     assert!(
@@ -250,6 +287,12 @@ fn kels_fold_as_keripy_folds_them() {
                         "{id} step {n}: key state"
                     );
                 }
+            }
+            if let Some(step) = supersedes.or(unsourced) {
+                assert!(
+                    deviated,
+                    "{id}: the deviation listed at step {step} was never reached"
+                );
             }
             if same && supersedes.is_none() {
                 refolded += refold(&id, &validator).unwrap();
