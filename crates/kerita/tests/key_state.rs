@@ -6,7 +6,7 @@ mod support;
 #[path = "support/crate_kels.rs"]
 mod crate_kels;
 
-use kerita::event::Limits;
+use kerita::event::{Draft, Event, Ilk, Limits};
 use kerita::message::Message;
 use kerita::primitive::{IndexedSignature, Refusal};
 use kerita::state::{Context, KeyState, Slot, Verdict, fold};
@@ -114,6 +114,60 @@ fn an_accepted_event_names_each_signing_slot_once_with_what_it_exposed() {
             }
         ]
     );
+}
+
+/// An event ahead of its prior waits for it, naming its sequence number, and is accepted given
+/// again once the prior is: rotation 3 at key state 1 waits for 2, then follows rotation 2.
+#[test]
+fn an_event_ahead_of_its_prior_waits_for_it() {
+    let kel = identity().unwrap();
+    let (state, mut events) = fold(&kel[..2], &[]).unwrap();
+    let given = |state: &KeyState, events: &[Event], message: &Message| {
+        KeyState::accept(
+            Some(state),
+            message,
+            Context {
+                accepted: events,
+                ..Context::default()
+            },
+        )
+    };
+    assert_eq!(
+        given(&state, &events, &kel[3]),
+        Err(Verdict::AwaitingPrior { sn: 2 })
+    );
+    let state = given(&state, &events, &kel[2]).unwrap();
+    assert_eq!(state.sn(), 2);
+    events.push(kel[2].event().clone());
+    let state = given(&state, &events, &kel[3]).unwrap();
+    assert_eq!(state.sn(), 3);
+}
+
+/// An event of an AID without key state that is no inception waits for the inception at sequence
+/// number 0, whatever its own: rotation 1, and an interaction event at 0.
+#[test]
+fn an_event_before_its_inception_waits_for_it() {
+    let kel = identity().unwrap();
+    let icp = kel[0].event();
+    let interaction = Event::build(
+        Ilk::Interaction,
+        Draft {
+            prefix: Some(icp.prefix().clone()),
+            sn: 0,
+            prior: Some(icp.said().clone()),
+            ..Draft::default()
+        },
+    )
+    .unwrap();
+    for message in [kel[1].clone(), Message::new(interaction)] {
+        assert_eq!(
+            KeyState::accept(None, &message, Context::default()),
+            Err(Verdict::AwaitingPrior { sn: 0 }),
+            "{} at {}",
+            message.event().ilk().tag(),
+            message.event().sn()
+        );
+    }
 }
 
 /// An event naming another AID than the key state it is given to is refused, though it follows
