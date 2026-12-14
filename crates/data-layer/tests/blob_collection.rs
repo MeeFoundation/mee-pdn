@@ -228,10 +228,11 @@ async fn a_restart_removes_nothing_before_its_host_lets_collection_start() -> Re
 /// A payload written while a collection run is under way stays through that
 /// run, and reads.
 ///
-/// The run is held once it has read the replicas, and the write lands in the
-/// hold; a stray payload added beside it leaves in the same run, so the run
-/// removed what nothing holds. The next run reaching its hold orders the
-/// assertions after this run's removals.
+/// The run is held once it has marked and read the replicas, and the write
+/// lands in the hold; a stray payload added beside it leaves in the next
+/// run, since a run keeps what is written while it runs, so the runs removed
+/// what nothing holds. The run after that reaching its hold orders the
+/// assertions after the next run's removals.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_payload_written_while_a_run_is_under_way_stays() -> Result<()> {
     let phone = node().await?;
@@ -243,9 +244,11 @@ async fn a_payload_written_while_a_run_is_under_way_stays() -> Result<()> {
     let photo = claim(&phone, &carol, pod, 1, b"photo").await?;
     let stray = phone.add_stray_payload_for_test(b"stray").await?;
     run.release.notify_one();
-    let next = phone.pause_next_collection_for_test();
-    next.reached.notified().await;
-    next.release.notify_one();
+    for _ in 0..2 {
+        let next = phone.pause_next_collection_for_test();
+        next.reached.notified().await;
+        next.release.notify_one();
+    }
 
     assert!(!phone.holds_payload(stray).await?);
     assert_eq!(
@@ -312,7 +315,7 @@ async fn a_payload_whose_write_was_dropped_mid_call_stays() -> Result<()> {
 /// under way stays through that run, and reads.
 ///
 /// Held as the scenario above: the record arrives and its payload is fetched
-/// in the hold, and a stray payload leaves in the same run. The record
+/// in the hold, and a stray payload leaves in the next run. The record
 /// arrives by a dial rather than the swarm, which may not have formed yet
 /// with every pass out of reach.
 #[tokio::test(flavor = "multi_thread")]
@@ -352,9 +355,11 @@ async fn a_payload_fetched_while_a_run_is_under_way_stays() -> Result<()> {
     }
     let stray = bob_phone.add_stray_payload_for_test(b"stray").await?;
     run.release.notify_one();
-    let next = bob_phone.pause_next_collection_for_test();
-    next.reached.notified().await;
-    next.release.notify_one();
+    for _ in 0..2 {
+        let next = bob_phone.pause_next_collection_for_test();
+        next.reached.notified().await;
+        next.release.notify_one();
+    }
 
     assert!(!bob_phone.holds_payload(stray).await?);
     assert!(
