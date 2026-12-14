@@ -21,13 +21,15 @@ class Harvest:
     def __init__(self):
         self.current = None
         self.pending = []
-        self.keverys = {}
+        self.validators = {}
+        self.inside = 0
         self.records = {}
         self.failed = []
 
-    def label(self, kevery):
-        """The validators of one test, numbered in the order they first act."""
-        return self.keverys.setdefault(id(kevery), len(self.keverys))
+    def label(self, validator):
+        """The validators of one test, a Kevery or a Kever a test drives itself, numbered in the
+        order they first act; each is held until the test ends, so that no later one takes its id."""
+        return self.validators.setdefault(id(validator), (len(self.validators), validator))[0]
 
     def record(self, kind, entry):
         if self.current is not None:
@@ -37,12 +39,13 @@ class Harvest:
     def pytest_runtest_call(self, item):
         self.current = item.nodeid
         self.pending = []
-        self.keverys = {}
+        self.validators = {}
         outcome = yield
         if outcome.excinfo is None:
             self.records[item.nodeid] = self.pending
         self.current = None
         self.pending = []
+        self.validators = {}
 
     def pytest_runtest_logreport(self, report):
         if report.failed and report.nodeid not in self.failed:
@@ -120,10 +123,16 @@ def _text(raw):
 
 def _state(kevery, pre):
     """The key state a validator holds for pre, without its local fields."""
-    kever = kevery.kevers.get(pre)
-    if kever is None:
+    return _kever_state(kevery.kevers.get(pre))
+
+
+def _kever_state(kever):
+    """A Kever's key state without its local fields, or None before its inception is accepted:
+    an inception refused halfway leaves a Kever that cannot say its state."""
+    try:
+        state = dataclasses.asdict(kever.state())
+    except Exception:
         return None
-    state = dataclasses.asdict(kever.state())
     return {k: v for k, v in state.items() if k not in ("vn", "f", "dt")}
 
 
@@ -139,17 +148,68 @@ def _message(serder, sigers, wigers, cigars, delsner, delsger):
         return None
 
 
-def _validator(kevery, serder):
+def _validator(prefixes, kever, serder):
     """Who checks the event, as the crate's `Validator` names it: the controller of its AID, one
     of its witnesses, or any other validator. keripy accepts the event without receipts in the
     first two cases, a witness to give its own."""
-    own = set(kevery.prefixes)
-    kever = kevery.kevers.get(serder.pre)
+    own = set(prefixes)
+    kever = kever if hasattr(kever, "wits") else None
     witnesses = set(serder.sad.get("b") or []) | set(serder.sad.get("ba") or [])
     witnesses |= set(kever.wits) if kever is not None else set()
     if serder.pre in own:
         return "controller"
     return "witness" if own & witnesses else "remote"
+
+
+def _step(harvest, validator, serder, sigers, cigars, kwargs):
+    """What a validator is given: the event, its attachments and the message keripy writes."""
+    delsner, delsger = kwargs.get("delsner"), kwargs.get("delsger")
+    step = {
+        "kevery": harvest.label(validator),
+        "event": _text(serder.raw),
+        "sad": serder.sad,
+        "sigs": [s.qb64 for s in sigers or []],
+        "wigs": [w.qb64 for w in kwargs.get("wigers") or []],
+        "cigs": [[c.verfer.qb64, c.qb64] for c in cigars],
+        "delegation": ({"s": delsner.numh, "d": delsger.qb64}
+                       if delsner is not None and delsger is not None else None),
+    }
+    step["message"] = _message(serder, sigers, kwargs.get("wigers"), cigars, delsner, delsger)
+    return step
+
+
+def _parses(harvest, serder):
+    """Whether keripy's parser reads the event, its checks on; what that builds is not recorded."""
+    current, harvest.current = harvest.current, None
+    try:
+        serdering.SerderKERI(raw=bytes(serder.raw))
+        return True
+    except Exception:
+        return False
+    finally:
+        harvest.current = current
+
+
+def _answered(harvest, step, serder, act, state):
+    """Runs act, recording the step with keripy's answer and the key state after it. An event a
+    test built with keripy's checks off is answered as keripy's parser answers it."""
+    unread = not _parses(harvest, serder)
+    before = state()
+    harvest.inside += 1
+    try:
+        result = act()
+    except Exception as error:
+        step["outcome"] = "ParseError" if unread else type(error).__name__
+        step["state"] = state()
+        harvest.record("kel", step)
+        raise
+    finally:
+        harvest.inside -= 1
+    after = state()
+    step["outcome"] = "ParseError" if unread else "accepted" if after != before else "unchanged"
+    step["state"] = after
+    harvest.record("kel", step)
+    return result
 
 
 def _wrap_kevery(harvest):
@@ -165,36 +225,45 @@ def _wrap_kevery(harvest):
         # Receipt couples are not processEvent's: a generator hands them here, and they go to
         # keripy after the event, as its parser hands them on.
         cigars = kwargs.pop("cigars", None) or []
-        delsner, delsger = kwargs.get("delsner"), kwargs.get("delsger")
-        step = {
-            "kevery": harvest.label(self),
-            "event": _text(serder.raw),
-            "sad": serder.sad,
-            "sigs": [s.qb64 for s in sigers or []],
-            "wigs": [w.qb64 for w in kwargs.get("wigers") or []],
-            "cigs": [[c.verfer.qb64, c.qb64] for c in cigars],
-            "delegation": ({"s": delsner.numh, "d": delsger.qb64}
-                           if delsner is not None and delsger is not None else None),
-        }
-        step["message"] = _message(serder, sigers, kwargs.get("wigers"), cigars, delsner, delsger)
-        step["validator"] = _validator(self, serder)
-        before = _state(self, serder.pre)
-        try:
-            result = original(self, serder, sigers, **kwargs)
-        except Exception as error:
-            step["outcome"] = type(error).__name__
-            step["state"] = _state(self, serder.pre)
-            harvest.record("kel", step)
-            raise
-        after = _state(self, serder.pre)
-        step["outcome"] = "accepted" if after != before else "unchanged"
-        step["state"] = after
-        harvest.record("kel", step)
+        step = _step(harvest, self, serder, sigers, cigars, kwargs)
+        step["validator"] = _validator(self.prefixes, self.kevers.get(serder.pre), serder)
+        result = _answered(harvest, step, serder, lambda: original(self, serder, sigers, **kwargs),
+                           lambda: _state(self, serder.pre))
         if cigars:
             self.processAttachedReceiptCouples(serder, cigars, local=kwargs.get("local"))
         return result
 
     eventing.Kevery.processEvent = process
+
+
+def _wrap_kever(harvest):
+    """Every event a test gives a Kever of its own, without a Kevery: the inception that makes
+    it and each event it updates with. processEvent drives a Kever too, and what it is given
+    is recorded there alone."""
+    init, update = eventing.Kever.__init__, eventing.Kever.update
+
+    @functools.wraps(init)
+    def make(self, *args, **kwargs):
+        serder = kwargs.get("serder")
+        if harvest.inside or serder is None or kwargs.get("state") is not None:
+            return init(self, *args, **kwargs)
+        db = kwargs.get("db")
+        step = _step(harvest, self, serder, kwargs.get("sigers"), [], kwargs)
+        step["validator"] = _validator(db.prefixes if db is not None else [], None, serder)
+        return _answered(harvest, step, serder, lambda: init(self, *args, **kwargs),
+                         lambda: _kever_state(self))
+
+    @functools.wraps(update)
+    def updated(self, serder, sigers, **kwargs):
+        if harvest.inside:
+            return update(self, serder, sigers, **kwargs)
+        step = _step(harvest, self, serder, sigers, [], kwargs)
+        step["validator"] = _validator(self.db.prefixes, self, serder)
+        return _answered(harvest, step, serder, lambda: update(self, serder, sigers, **kwargs),
+                         lambda: _kever_state(self))
+
+    eventing.Kever.__init__ = make
+    eventing.Kever.update = updated
 
 
 def install(harvest):
@@ -204,6 +273,7 @@ def install(harvest):
     _wrap_init(counting.Counter, harvest, "counter", _counter)
     _wrap_init(serdering.Serder, harvest, "event", _serder, parsed=("raw",))
     _wrap_kevery(harvest)
+    _wrap_kever(harvest)
 
 
 def run(paths, rootdir="/opt/keripy"):

@@ -27,6 +27,14 @@ FILES = [
     "tests/core/test_partial_rotation_v2.py",
 ]
 ILKS = {"icp", "rot", "ixn", "dip", "drt", "rct"}
+# The files the corpus takes keripy's KELs from: each yields a KEL vector or the generation fails,
+# so that a validator the harvest does not see cannot empty one unseen.
+KEL_FILES = [
+    "tests/core/test_eventing_v2.py",
+    "tests/core/test_escrow_v2.py",
+    "tests/core/test_partial_rotation_v2.py",
+    *gen_replayed.REPLAYS,
+]
 
 
 def records(files, rootdir="/opt/keripy"):
@@ -315,6 +323,15 @@ def generate():
     replayed, failed_replayed = records(gen_replayed.prepare(), rootdir=gen_replayed.ROOT)
     recorded = {**copied, **generated}
     failed = [*failed_copied, *failed_generated, *failed_replayed]
+    kels = {
+        "kel.jsonl": _kel_vectors(copied, "copied"),
+        "kel-generated.jsonl": _kel_vectors(generated, "generated"),
+        "kel-replayed.jsonl": _kel_vectors(replayed, "replayed"),
+    }
+    sources = {v["source"]["file"] for vectors in kels.values() for v in vectors}
+    silent = [f for f in KEL_FILES if f not in sources]
+    if silent:
+        raise SystemExit(f"no KEL vector from {', '.join(silent)}")
     return {
         "matter.jsonl": _primitive_vectors(
             recorded, "matter", lambda e: {"code": e["code"], "raw": e["raw"]},
@@ -331,8 +348,6 @@ def generate():
             lambda e: e["code"] in corpus.COUNTER),
         "event.jsonl": _event_vectors(recorded),
         "event-keripy-1.3.6.jsonl": _keripy_136_vectors(),
-        "kel.jsonl": _kel_vectors(copied, "copied"),
-        "kel-generated.jsonl": _kel_vectors(generated, "generated"),
-        "kel-replayed.jsonl": _kel_vectors(replayed, "replayed"),
+        **kels,
         "stream.jsonl": _stream_vectors(),
     }, failed

@@ -24,7 +24,7 @@ fn texts(signatures: &[IndexedSignature]) -> Value {
 
 /// Every message keripy wrote while its validators were given the KELs of the subset reads to
 /// keripy's event, controller signatures, witness signatures and delegation source, and writes
-/// back to its own bytes.
+/// back to its own bytes; one whose event keripy's parser refuses is the replay's to refuse.
 #[test]
 fn messages_read_as_keripy_writes_them() {
     let mut read = 0;
@@ -34,11 +34,22 @@ fn messages_read_as_keripy_writes_them() {
                 continue;
             }
             let id = v["id"].as_str().unwrap().to_owned();
-            for (n, step) in v["input"]["steps"].as_array().unwrap().iter().enumerate() {
-                // keripy writes no message whose receipt is a transferable AID's.
+            let outcomes = v["keripy"]["steps"].as_array().unwrap();
+            for (n, (step, keripy)) in v["input"]["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(outcomes)
+                .enumerate()
+            {
+                // keripy writes no message whose receipt is a transferable AID's, and an event a
+                // test built with its checks off is one its parser refuses, as the crate does.
                 let Some(raw) = step["message"].as_str() else {
                     continue;
                 };
+                if keripy["outcome"] == "ParseError" {
+                    continue;
+                }
                 let (message, used) = Message::read(raw.as_bytes(), &LIMITS)
                     .map_err(|e| format!("{id} step {n}: {e}"))
                     .unwrap();
