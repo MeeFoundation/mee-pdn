@@ -123,14 +123,10 @@ impl Threshold {
                 "weights past the crate's precision".to_owned(),
             ));
         }
-        let all: Vec<usize> = (0..clauses.iter().map(Vec::len).sum()).collect();
-        let mut start = 0usize;
-        let reachable = clauses.iter().all(|clause| {
-            let met = clause_met(clause, start, &all);
-            start += clause.len();
-            met
-        });
-        if !reachable {
+        if !clauses
+            .iter()
+            .all(|clause| reaches_one(clause, clause.iter()))
+        {
             return Err(Refusal::Invalid(
                 "a clause whose weights sum below 1".to_owned(),
             ));
@@ -168,45 +164,38 @@ impl Threshold {
 
     /// Whether the keys at the positions `signers` lists meet the threshold.
     pub fn met_by(&self, signers: &[usize]) -> bool {
+        // A key counts once under however many codes it signs; keripy counts each code.
+        let mut distinct = signers.to_vec();
+        distinct.sort_unstable();
+        distinct.dedup();
         match self {
-            Self::Count(n) => {
-                // A key counts once under however many codes it signs; keripy counts each code.
-                let mut distinct = signers.to_vec();
-                distinct.sort_unstable();
-                distinct.dedup();
-                *n > 0 && u128::try_from(distinct.len()).is_ok_and(|have| have >= *n)
-            }
+            Self::Count(n) => *n > 0 && u128::try_from(distinct.len()).is_ok_and(|have| have >= *n),
             Self::Weighted(Clauses(clauses)) => {
-                let mut start = 0usize;
+                // One walk over the sorted signers, each clause taking those before its end.
+                let mut rest = distinct.as_slice();
+                let mut end = 0usize;
                 clauses.iter().all(|clause| {
-                    let end = start + clause.len();
-                    let met = clause_met(clause, start, signers);
-                    start = end;
-                    met
+                    let first = end;
+                    end += clause.len();
+                    let (signing, later) = rest.split_at(rest.partition_point(|&s| s < end));
+                    rest = later;
+                    let weights = signing
+                        .iter()
+                        .filter_map(|&s| clause.get(s.checked_sub(first)?));
+                    reaches_one(clause, weights)
                 })
             }
         }
     }
 }
 
-fn clause_met(clause: &[Weight], start: usize, signers: &[usize]) -> bool {
+/// Whether `weights`, some of `clause`'s, add up to at least 1.
+fn reaches_one<'w>(clause: &[Weight], weights: impl Iterator<Item = &'w Weight>) -> bool {
     let Some(denominator) = clause.iter().try_fold(1u64, |l, w| lcm(l, w.denominator)) else {
         return false;
     };
-    let mut seen = Vec::new();
-    let total: u128 = signers
-        .iter()
-        .filter_map(|&s| {
-            s.checked_sub(start)
-                .and_then(|i| clause.get(i))
-                .map(|w| (s, w))
-        })
-        .filter(|&(s, _)| {
-            let fresh = !seen.contains(&s);
-            seen.push(s);
-            fresh
-        })
-        .map(|(_, w)| u128::from(w.numerator) * u128::from(denominator / w.denominator))
+    let total: u128 = weights
+        .map(|w| u128::from(w.numerator) * u128::from(denominator / w.denominator))
         .sum();
     total >= u128::from(denominator)
 }
