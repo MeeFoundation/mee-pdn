@@ -194,6 +194,24 @@ stress *args: _need-nextest
 hammer binary count="100":
   @sh scripts/hammer.sh "$@"
 
+# The KERI crates' oracle: keripy at crates/kerita/oracle/KERIPY_PIN, in its
+# own image. An ordinary `just test` reads the committed corpora and needs neither.
+[doc("Regenerate the KERI crates' corpora from the pinned keripy (needs docker)")]
+keri-corpus:
+  @sh scripts/keri-oracle.sh corpus
+
+[doc("Fold the KELs kerita wrote in the pinned keripy (needs docker)")]
+keri-oracle:
+  @sh scripts/keri-oracle.sh fold
+
+[doc("Regenerate the KERI corpora and fold kerita's KELs, failing on any difference (needs docker)")]
+keri-check:
+  @sh scripts/keri-oracle.sh check
+
+[doc("Fuzz each target of the KERI crates for the seconds given, on FUZZ_TOOLCHAIN (a nightly)")]
+keri-fuzz seconds="60":
+  @sh scripts/keri-fuzz.sh {{ seconds }}
+
 # Check the dependency tree against deny.toml (advisories, licenses, sources)
 audit:
   python3 -I scripts/check-deny-ignores.py
@@ -214,11 +232,11 @@ check: _check-devcontainer-tools
   # `--all-targets` builds the dev targets, and a dev-dependency on
   # `pdn-node/test-util` unifies the feature back in, which would make this
   # line a copy of the next one.
-  cargo clippy --workspace --lib --bins
+  cargo clippy --workspace --lib --bins -- -Dwarnings
   # The observation build is a release build: checked in that profile.
-  cargo clippy -p pdn-node-http --release --features observation --lib --bins
-  cargo clippy -p pdn-mobile --release --features observation --lib
-  cargo clippy --workspace --all-targets $(sh scripts/test-features.sh)
+  cargo clippy -p pdn-node-http --release --features observation --lib --bins -- -Dwarnings
+  cargo clippy -p pdn-mobile --release --features observation --lib -- -Dwarnings
+  cargo clippy --workspace --all-targets $(sh scripts/test-features.sh) -- -Dwarnings
   cargo check --workspace --all-targets $(sh scripts/test-features.sh)
   # The store keeps its own lints, not the workspace's; its warnings and
   # rustdoc's are denied here (an intra-doc link to a private item is one).
@@ -226,6 +244,8 @@ check: _check-devcontainer-tools
   cargo clippy -p pdn-store --all-targets --features observation -- -Dwarnings
   # The product graph enables no observation feature (see scripts/check-product-graph.sh).
   sh scripts/check-product-graph.sh
+  # The KERI crate's product build is a leaf (see scripts/check-keri-graph.sh).
+  sh scripts/check-keri-graph.sh
   # Private items too: most docs sit on them, and a link there that no longer
   # resolves is otherwise seen by nothing.
   RUSTDOCFLAGS=-Dwarnings cargo doc --workspace --no-deps --document-private-items $(sh scripts/test-features.sh)

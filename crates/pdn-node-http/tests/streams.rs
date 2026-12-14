@@ -205,6 +205,7 @@ async fn a_stop_ends_open_streams_within_the_drain() -> Result<()> {
     });
     // Under iroh's `rustls-no-provider` the client takes only a process-wide
     // provider (`plain_http_tls` in `tests/common/mod.rs`).
+    #[allow(deprecated)] // ring lacks post-quantum key exchange; this client speaks no TLS
     let _already = rustls::crypto::ring::default_provider().install_default();
     let client = reqwest::Client::new();
     let mut streams = Vec::new();

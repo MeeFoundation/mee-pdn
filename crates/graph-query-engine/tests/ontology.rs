@@ -1,6 +1,9 @@
 //! The ontology registry: the types the graph is typed by, and the check of a value against its
 //! type (mia-docs, `graph-query-engine/ontology-registry`).
 
+// Helpers too: clippy's `allow-expect-in-tests` misses one outside a `#[test]` function.
+#![allow(clippy::expect_used)]
+
 mod common;
 
 use common::{mee, platform, APP_ONTOLOGY};
@@ -11,11 +14,11 @@ fn db() -> common::Opened {
     common::open()
 }
 
-fn refusal(db: &Graph, type_id: &str, value: serde_json::Value) -> String {
+fn refusal(db: &Graph, type_id: &str, value: &serde_json::Value) -> String {
     check(
         &db.shape(&TypeId::new(type_id))
             .expect("the type has a shape"),
-        &value,
+        value,
     )
     .expect_err("the value is refused")
     .to_string()
@@ -83,7 +86,7 @@ fn a_value_with_a_field_its_type_does_not_have_is_refused() {
     let refused = refusal(
         &db(),
         "mee:PetMedicationRecord:v1",
-        json!({ "species": "cat" }),
+        &json!({ "species": "cat" }),
     );
     assert!(refused.contains("species"), "{refused}");
 }
@@ -93,7 +96,7 @@ fn a_value_with_a_field_its_type_does_not_have_is_refused() {
 fn a_value_is_refused_for_a_missing_field_a_wrong_cardinality_or_a_wrong_primitive_and_a_type_with_no_fields_takes_none(
 ) {
     let db = db();
-    let missing = refusal(&db, "app:Note:v1", json!({ "title": "vet" }));
+    let missing = refusal(&db, "app:Note:v1", &json!({ "title": "vet" }));
     assert!(
         missing.contains("value.content") && missing.contains("required"),
         "{missing}"
@@ -101,18 +104,18 @@ fn a_value_is_refused_for_a_missing_field_a_wrong_cardinality_or_a_wrong_primiti
     let one_for_many = refusal(
         &db,
         "mee:PetMedicationRecord:v1",
-        json!({ "medication": { "brand_name": "Clavamox" } }),
+        &json!({ "medication": { "brand_name": "Clavamox" } }),
     );
     assert!(
         one_for_many.contains("value.medication") && one_for_many.contains("list"),
         "{one_for_many}"
     );
-    let primitive = refusal(&db, "app:Note:v1", json!({ "content": 42 }));
+    let primitive = refusal(&db, "app:Note:v1", &json!({ "content": 42 }));
     assert!(
         primitive.contains("value.content") && primitive.contains("string"),
         "{primitive}"
     );
-    let no_fields = refusal(&db, "mee:Subject:v1", json!({ "name": "Ginger" }));
+    let no_fields = refusal(&db, "mee:Subject:v1", &json!({ "name": "Ginger" }));
     assert!(no_fields.contains("no fields"), "{no_fields}");
     let subject = db.shape(&TypeId::new("mee:Subject:v1")).unwrap();
     assert_eq!(check(&subject, &json!({})).unwrap(), json!({}));
@@ -130,7 +133,7 @@ fn a_time_that_is_not_iso_8601_is_refused() {
     let db = db();
     let event = |starts_at: &str| json!({ "title": "vet", "starts_at": starts_at });
     for wrong in ["next Tuesday", "2026-11-21T25:00:00Z", "21.11.2026 10:00"] {
-        let refused = refusal(&db, "app:CalendarEvent:v1", event(wrong));
+        let refused = refusal(&db, "app:CalendarEvent:v1", &event(wrong));
         assert!(refused.contains("value.starts_at"), "{wrong}: {refused}");
     }
     let shape = db.shape(&TypeId::new("app:CalendarEvent:v1")).unwrap();
@@ -213,7 +216,7 @@ fn a_registry_whose_relation_names_what_it_does_not_hold_or_whose_field_has_no_v
         r["type_has_field"]
             .as_array_mut()
             .unwrap()
-            .push(json!(["app:Note:v1", "no-such-field"]))
+            .push(json!(["app:Note:v1", "no-such-field"]));
     });
     assert!(unknown_field.contains("unknown field"), "{unknown_field}");
     let untyped = broken(|r| {
