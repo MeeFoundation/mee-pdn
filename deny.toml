@@ -16,11 +16,7 @@ unmaintained = "workspace"
 # and its fix sits in the quarantine; the reason opens with the first day,
 # UTC, the entry no longer holds (scripts/check-deny-ignores.py,
 # code-practices/dependency-updates.md in mia-docs).
-ignore = [
-  { id = "RUSTSEC-2026-0649", reason = "until 2026-12-15: only code that deserializes a RawValue, and nothing in the tree does outside axum's own tests; the fix, 1.0.157, clears the 7-day quarantine on 2026-12-14" },
-  { id = "RUSTSEC-2026-0650", reason = "until 2026-12-15: only with serde_json's raw_value feature, which axum turns on in the stand and the phone's observation build alone, where request bodies decode into PodInvite, LinkingPayload and Act and only the app's own device samples parse into a Value; the fix, 1.0.157, clears the 7-day quarantine on 2026-12-14" },
-  { id = "RUSTSEC-2026-0659", reason = "until 2026-12-14: only code that deserializes JSON text into a map keyed by bool, and no type in the tree has one; the fix, 1.0.156, clears the 7-day quarantine on 2026-12-13" },
-]
+ignore = []
 
 [licenses]
 # Permissive-only. A crate offering a copyleft license beside a permissive
