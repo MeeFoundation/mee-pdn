@@ -44,11 +44,6 @@ string_id!(
     ValueId,
     "Identifier of one value node — the root of an entity, or a node nested inside it."
 );
-string_id!(SubjectId, "Identifier of the party an entity is about.");
-string_id!(
-    GraphClaimId,
-    "Identifier of one claim carrying an entity value."
-);
 
 /// What sort of thing a type is. Mirrors `TypeDef.kind`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -4,7 +4,7 @@
 pub(super) const SEP: char = '\u{1f}';
 
 /// The schema's version, kept in the graph: a graph of another version is made again.
-pub(crate) const SCHEMA_VERSION: &str = "4";
+pub(crate) const SCHEMA_VERSION: &str = "5";
 
 /// `index` is a keyword from `LadybugDB` 0.22 on, so the property is quoted.
 pub(crate) const SCHEMA_DDL: &[&str] = &[
@@ -19,7 +19,6 @@ pub(crate) const SCHEMA_DDL: &[&str] = &[
     "CREATE NODE TABLE Link(link_key STRING, partition_id STRING, zone STRING, record_key STRING, from_key STRING, name STRING, to_key STRING, to_type STRING, PRIMARY KEY(link_key));",
     "CREATE REL TABLE TYPE_HAS_FIELD(FROM TypeDef TO FieldSpec);",
     "CREATE REL TABLE TYPE_EXTENDS(FROM TypeDef TO TypeDef);",
-    "CREATE REL TABLE FIELD_HAS_FIELD(FROM FieldSpec TO FieldSpec);",
     "CREATE REL TABLE FIELD_VALUE_TYPE(FROM FieldSpec TO TypeDef);",
     "CREATE REL TABLE NODE_HAS_VALUE(FROM Node TO ValueNode);",
     "CREATE REL TABLE VALUE_HAS_TYPE(FROM ValueNode TO TypeDef);",

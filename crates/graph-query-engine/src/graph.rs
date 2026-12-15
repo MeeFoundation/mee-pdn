@@ -1008,8 +1008,8 @@ impl Handle {
         }
     }
 
-    /// The nodes in scope that `find` narrows to, oldest first by time and then by node id; at
-    /// most the query's limit where a query is given.
+    /// The nodes in scope that `find` narrows to, oldest first by time and then by partition, kind,
+    /// key and name; at most the query's limit where a query is given.
     pub fn find(&self, find: &Find<'_>) -> GraphResult<Vec<NodeView>> {
         let scope = self.scope(find);
         self.graph.read(|conn| db::select(conn, &scope))
