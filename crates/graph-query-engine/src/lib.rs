@@ -25,8 +25,8 @@ pub use graph::{Graph, Handle};
 pub use ontology::Ontology;
 pub use query::EntityQuery;
 pub use shape::{
-    Cardinality, FieldId, FieldInfo, FilterCondition, FilterOp, GraphClaimId, Primitive,
-    ShapeError, ShapeNode, SubjectId, TypeId, TypeInfo, TypeKind, ValueId,
+    Cardinality, FieldId, FieldInfo, FilterCondition, FilterOp, Primitive, ShapeError, ShapeNode,
+    TypeId, TypeInfo, TypeKind, ValueId,
 };
 
 /// One entity, as a document: its fields, nested as its shape nests them, under its type's name
@@ -60,22 +60,12 @@ pub enum GraphError {
         name: String,
         available: Vec<String>,
     },
-    UnknownEntity {
-        type_id: TypeId,
-        value_id: ValueId,
-    },
     /// The shape could not be walked, or a filter did not fit the field.
     Shape(ShapeError),
     /// A write did not conform to the type's shape.
     NonConformant {
         path: String,
         reason: String,
-    },
-    /// A write names something that is already there. Entities are
-    /// claimed, not overwritten.
-    AlreadyExists {
-        kind: &'static str,
-        id: String,
     },
     /// A type whose shape refers back to itself: its shape tree would not end.
     RecursiveType(String),
@@ -113,17 +103,10 @@ impl fmt::Display for GraphError {
                     available.join(", ")
                 )
             }
-            Self::UnknownEntity { type_id, value_id } => {
-                write!(
-                    f,
-                    "no entity of type '{type_id}' with value id '{value_id}'"
-                )
-            }
             Self::Shape(err) => write!(f, "{err}"),
             Self::NonConformant { path, reason } => {
                 write!(f, "{path} does not conform to the type's shape: {reason}")
             }
-            Self::AlreadyExists { kind, id } => write!(f, "{kind} already exists: {id}"),
             Self::RecursiveType(name) => write!(
                 f,
                 "type '{name}' refers to itself, which this shape model does not support"
@@ -159,9 +142,6 @@ impl From<ShapeError> for GraphError {
 }
 
 pub type GraphResult<T> = Result<T, GraphError>;
-
-/// The subject type a claim is about when nobody says otherwise.
-pub const DEFAULT_SUBJECT_TYPE: &str = "mee:Subject:v1";
 
 /// The node a claim is about, as read.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

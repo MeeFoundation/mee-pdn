@@ -162,13 +162,9 @@ pub(crate) fn remove_database(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// FNV-1a, 64 bits, as hex: the same bytes give the same text in every build, which a hash kept on
-/// disk across versions of the app needs and the standard library's hasher does not promise.
+/// BLAKE3, as hex: the same bytes give the same text in every build, which a hash kept on disk
+/// across versions of the app needs and the standard library's hasher does not promise. A graph
+/// whose stored fingerprints were made otherwise no longer matches its registry and is made again.
 pub(crate) fn fingerprint(bytes: &[u8]) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    format!("{hash:016x}")
+    blake3::hash(bytes).to_hex().to_string()
 }
