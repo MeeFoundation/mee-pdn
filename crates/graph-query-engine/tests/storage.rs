@@ -1,6 +1,9 @@
 //! Storage: the graph and its vector indexes kept in the directory the library client names, and
 //! what survives a restart (mia-docs, `graph-query-engine/storage`).
 
+// Helpers too: clippy's `allow-expect-in-tests` misses one outside a `#[test]` function.
+#![allow(clippy::expect_used)]
+
 mod common;
 
 use std::path::{Path, PathBuf};

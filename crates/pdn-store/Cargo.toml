@@ -33,8 +33,8 @@ derive_more = { version = "2.0.1", features = [
 hex = "0.4"
 iroh = { version = "1", default-features = false }
 iroh-tickets = { version = "1" }
-iroh-blobs = { version = "0.103", default-features = false, features = ["fs-store"] }
-iroh-gossip = { version = "0.101.0", features = ["net"], default-features = false }
+iroh-blobs = { version = "0.104.1", default-features = false, features = ["fs-store"] }
+iroh-gossip = { version = "0.102.0", features = ["net"], default-features = false }
 iroh-metrics = { version = "1", default-features = false, features = ["metrics"] }
 irpc = { version = "0.17", default-features = false }
 n0-error = "1"

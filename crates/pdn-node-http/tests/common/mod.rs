@@ -768,6 +768,7 @@ fn stand_client() -> Result<reqwest::Client> {
 /// The stand client's own TLS configuration (iroh-002): without it the client panics, plain HTTP
 /// included. This configuration is the one iroh's relay tests build; its empty root store trusts
 /// no server.
+#[allow(deprecated)] // ring lacks post-quantum key exchange; this client speaks no TLS
 fn plain_http_tls() -> Result<rustls::ClientConfig> {
     Ok(rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),

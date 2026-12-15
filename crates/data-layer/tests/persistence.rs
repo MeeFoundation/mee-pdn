@@ -488,13 +488,15 @@ async fn a_leftover_key_staging_file_does_not_block_the_start() -> Result<()> {
     Ok(())
 }
 
-/// What an import the blob store failed to finish left behind is gone after
-/// the next start (iroh-blobs-010). The source fails after two chunks: the
-/// store reads two ahead before its temp file opens, so a source failing
-/// sooner leaves none. The file is awaited before the store stops:
-/// `add_stream` answers the source's failure once its chunks are queued,
-/// before the store's import has read them. Denied: a payload the store
-/// holds is no leftover, and reads back after the start.
+/// An import the blob store failed to finish leaves nothing behind, and what
+/// a killed import left is gone after the next start (iroh-blobs-010). The
+/// source fails after two chunks: the store reads two ahead before its temp
+/// file opens, so a source failing sooner writes none. The store is awaited
+/// idle before the temp directory is read: `add_stream` answers the source's
+/// failure once its chunks are queued, before the store's import has read
+/// them. A killed import's file is written by hand, the test's process
+/// staying alive. Denied: a payload the store holds is no leftover, and
+/// reads back after the start.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_import_cut_short_leaves_nothing_after_a_restart() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -533,11 +535,13 @@ async fn an_import_cut_short_leaves_nothing_after_a_restart() -> Result<()> {
             .map(|entry| entry.map(|entry| entry.path()))
             .collect()
     };
-    // Sentinel: the failed import leaves its file behind.
-    assert!(
-        test_utils::eventually(|| async { Ok(!leftovers()?.is_empty()) }).await?,
-        "the failed import left no file behind"
+    store.wait_idle().await?;
+    assert_eq!(
+        leftovers()?,
+        Vec::<std::path::PathBuf>::new(),
+        "the failed import must remove its file"
     );
+    std::fs::write(blobs.join("temp").join("killed.temp"), vec![0xa5; 1 << 20])?;
     store.shutdown().await?;
     drop(store);
 
@@ -545,7 +549,7 @@ async fn an_import_cut_short_leaves_nothing_after_a_restart() -> Result<()> {
     assert_eq!(
         leftovers()?,
         Vec::<std::path::PathBuf>::new(),
-        "the start must remove what the failed import left"
+        "the start must remove what a killed import left"
     );
 
     // Denied (a held payload).
