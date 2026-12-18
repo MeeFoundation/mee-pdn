@@ -200,11 +200,11 @@ hammer binary count="100":
 keri-corpus:
   @sh scripts/keri-oracle.sh corpus
 
-[doc("Fold the KELs kerita wrote in the pinned keripy (needs docker)")]
+[doc("Fold the KELs kerita and pdn-keri wrote in the pinned keripy (needs docker)")]
 keri-oracle:
   @sh scripts/keri-oracle.sh fold
 
-[doc("Regenerate the KERI corpora and fold kerita's KELs, failing on any difference (needs docker)")]
+[doc("Regenerate the KERI corpora and fold the crates' KELs, failing on any difference (needs docker)")]
 keri-check:
   @sh scripts/keri-oracle.sh check
 
@@ -244,7 +244,7 @@ check: _check-devcontainer-tools
   cargo clippy -p pdn-store --all-targets --features observation -- -Dwarnings
   # The product graph enables no observation feature (see scripts/check-product-graph.sh).
   sh scripts/check-product-graph.sh
-  # The KERI crate's product build is a leaf (see scripts/check-keri-graph.sh).
+  # The KERI crates' product builds are leaves (see scripts/check-keri-graph.sh).
   sh scripts/check-keri-graph.sh
   # Private items too: most docs sit on them, and a link there that no longer
   # resolves is otherwise seen by nothing.

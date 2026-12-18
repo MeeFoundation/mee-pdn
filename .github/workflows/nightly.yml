@@ -91,7 +91,7 @@ jobs:
           retention-days: 14
 
   # The KERI crates against keripy at the commit their oracle pins: the corpora
-  # regenerated and kerita's own KELs folded in keripy, a difference from the
+  # regenerated and the KELs kerita and pdn-keri wrote folded in keripy, a difference from the
   # committed corpora failing the night, then the crates against the corpora.
   # The pin moves only by a change that commits the corpora regenerated with
   # it. Then each fuzz target for a fixed time, a crashing input kept.
@@ -124,11 +124,11 @@ jobs:
         with:
           workspaces: . -> target
 
-      - name: Regenerate the corpora and fold kerita's KELs in keripy
+      - name: Regenerate the corpora and fold the crates' KELs in keripy
         run: just keri-check
 
       - name: Check the crates against the corpora
-        run: just test -p kerita -p kerita-cesr
+        run: just test -p kerita -p kerita-cesr -p pdn-keri
 
       - name: Fuzz each target
         run: just keri-fuzz 600
