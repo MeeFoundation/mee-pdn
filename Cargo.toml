@@ -4,6 +4,7 @@ members = [
   "crates/kerita-cesr",   # the CESR 2.00 primitives a KERI subset reads
   "crates/kerita",        # a KERI subset: native CESR events folded into key state
   "crates/kerita/fuzz",   # the KERI crates' fuzz targets, run by cargo-fuzz on a nightly toolchain
+  "crates/pdn-keri",      # the rules ADR-0017 sets on top of KERI, over kerita
   "crates/pdn-store",     # our iroh-docs variant: document sync whose sessions the embedder judges
   "crates/data-layer",    # document sync over our iroh-docs variant
   "crates/pdn-layer",     # platform surface: domain model + PdnOp AST

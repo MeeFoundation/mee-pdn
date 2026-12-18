@@ -12,6 +12,6 @@ pub mod event;
 #[doc(hidden)]
 pub mod fuzz;
 pub mod message;
-pub use kerita_cesr::{primitive, signature};
+pub use kerita_cesr::{count, primitive, signature};
 pub mod state;
 pub mod threshold;

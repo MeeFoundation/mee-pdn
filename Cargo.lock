@@ -3688,6 +3688,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "pdn-keri"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "ed25519-dalek",
+ "kerita",
+ "p256",
+ "proptest",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "pdn-layer"
 version = "0.1.0"
 dependencies = [
